@@ -1,0 +1,4606 @@
+import express from "express";
+import http from "http";
+import fs from "fs";
+import { WebSocketServer, WebSocket } from "ws";
+import { createServer as createViteServer } from "vite";
+import path from "path";
+import crypto from "crypto";
+import { fileURLToPath } from "url";
+import nodemailer from "nodemailer";
+import pg from "pg";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const connectionString = (process.env.DATABASE_URL || "").trim();
+if (!connectionString) {
+  throw new Error(
+    "Variável de ambiente DATABASE_URL não definida. Configure a string de conexão Neon PostgreSQL nas variáveis do servidor ou no arquivo .env."
+  );
+}
+
+const isLocalPostgres =
+  connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+
+const pool = new pg.Pool({
+  connectionString,
+  ssl: isLocalPostgres ? undefined : { rejectUnauthorized: true },
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 15000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+});
+
+pool.on("error", (err) => {
+  console.error("Erro inesperado em cliente ocioso do pool Neon PostgreSQL:", err);
+});
+
+async function initDatabase(retries = 3) {
+  let client;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      client = await pool.connect();
+      break;
+    } catch (err) {
+      console.error(`Tentativa ${attempt}/${retries} de conectar ao Neon PostgreSQL falhou:`, err);
+      if (attempt === retries) throw err;
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+  if (!client) return;
+  try {
+    console.log("Conectado ao Neon PostgreSQL. Verificando esquemas e tabelas...");
+
+    // 1. Criar tabelas se não existirem
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'traveler',
+        pix_key TEXT,
+        is_verified INTEGER DEFAULT 0,
+        verification_status TEXT DEFAULT 'none',
+        verification_docs TEXT,
+        provider TEXT DEFAULT 'local',
+        avatar TEXT,
+        bio TEXT,
+        city TEXT,
+        phone TEXT,
+        cadastur TEXT,
+        languages TEXT,
+        specialties TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS city TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS cadastur TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS languages TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS specialties TEXT;
+
+      CREATE TABLE IF NOT EXISTS tours (
+        id SERIAL PRIMARY KEY,
+        guide_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT,
+        price NUMERIC(10, 2) NOT NULL,
+        location TEXT NOT NULL,
+        address TEXT,
+        lat DOUBLE PRECISION,
+        lng DOUBLE PRECISION,
+        image_url TEXT,
+        available_dates TEXT,
+        available_times TEXT,
+        category TEXT,
+        duration TEXT,
+        difficulty TEXT,
+        max_group_size INTEGER,
+        tour_languages TEXT,
+        cancellation_policy TEXT,
+        accessibility_info TEXT,
+        itinerary_details TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS itinerary_details TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS available_times TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS category TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS duration TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS difficulty TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS max_group_size INTEGER;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS tour_languages TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS cancellation_policy TEXT;
+      ALTER TABLE tours ADD COLUMN IF NOT EXISTS accessibility_info TEXT;
+
+      CREATE TABLE IF NOT EXISTS bookings (
+        id SERIAL PRIMARY KEY,
+        tour_id INTEGER REFERENCES tours(id) ON DELETE CASCADE,
+        traveler_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT DEFAULT 'pending',
+        amount NUMERIC(10, 2) NOT NULL,
+        fee_amount NUMERIC(10, 2) NOT NULL,
+        dependents INTEGER DEFAULT 0,
+        tour_date TEXT,
+        tour_time TEXT,
+        receipt_info TEXT,
+        payment_confirmed_at TIMESTAMP WITH TIME ZONE,
+        payment_status TEXT DEFAULT 'pending',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS reviews (
+        id SERIAL PRIMARY KEY,
+        tour_id INTEGER REFERENCES tours(id) ON DELETE CASCADE,
+        traveler_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+        comment TEXT,
+        traveler_name TEXT,
+        traveler_avatar TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id SERIAL PRIMARY KEY,
+        tour_id INTEGER REFERENCES tours(id) ON DELETE SET NULL,
+        sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        receiver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sender_name TEXT,
+        sender_role TEXT,
+        content TEXT NOT NULL,
+        is_read INTEGER DEFAULT 0,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS uploaded_media (
+        id SERIAL PRIMARY KEY,
+        filename TEXT UNIQUE NOT NULL,
+        mime_type TEXT NOT NULL,
+        data BYTEA NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS guide_applications (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        city TEXT NOT NULL,
+        experience TEXT NOT NULL,
+        status TEXT DEFAULT 'pending',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS email_logs (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        recipient_email TEXT NOT NULL,
+        recipient_name TEXT,
+        email_type TEXT NOT NULL DEFAULT 'welcome',
+        subject TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        provider_message_id TEXT,
+        error_message TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS smtp_settings (
+        id INTEGER PRIMARY KEY DEFAULT 1,
+        smtp_host TEXT NOT NULL DEFAULT 'smtp.gmail.com',
+        smtp_port INTEGER NOT NULL DEFAULT 587,
+        smtp_secure INTEGER NOT NULL DEFAULT 0,
+        smtp_user TEXT NOT NULL DEFAULT 'lucasdias20032002@gmail.com',
+        smtp_pass TEXT NOT NULL DEFAULT '',
+        smtp_from TEXT NOT NULL DEFAULT 'travelSguide <lucasdias20032002@gmail.com>',
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS email_recipients (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        recipient_type TEXT NOT NULL DEFAULT 'general',
+        notes TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        last_sent_at TIMESTAMP WITH TIME ZONE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_gate_settings (
+        id INTEGER PRIMARY KEY DEFAULT 1,
+        passcode_hash TEXT NOT NULL,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS site_pages (
+        id SERIAL PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL,
+        title TEXT NOT NULL,
+        subtitle TEXT,
+        hero_image_url TEXT,
+        content_json TEXT NOT NULL DEFAULT '{}',
+        is_published INTEGER NOT NULL DEFAULT 1,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 2. Criar índices para otimização de consultas
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_tours_guide_id ON tours(guide_id);
+      CREATE INDEX IF NOT EXISTS idx_reviews_tour_id ON reviews(tour_id);
+      CREATE INDEX IF NOT EXISTS idx_bookings_tour_id ON bookings(tour_id);
+      CREATE INDEX IF NOT EXISTS idx_bookings_traveler_id ON bookings(traveler_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_participants ON messages(sender_id, receiver_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_receiver_unread ON messages(receiver_id, is_read);
+      CREATE INDEX IF NOT EXISTS idx_messages_tour_id ON messages(tour_id);
+      CREATE INDEX IF NOT EXISTS idx_uploaded_media_filename ON uploaded_media(filename);
+      CREATE INDEX IF NOT EXISTS idx_email_logs_user_id ON email_logs(user_id);
+      CREATE INDEX IF NOT EXISTS idx_email_recipients_email ON email_recipients(email);
+      CREATE INDEX IF NOT EXISTS idx_site_pages_slug ON site_pages(slug);
+    `);
+
+    // Limpar mensagens inválidas de usuário para si mesmo caso existam
+    await client.query(`DELETE FROM messages WHERE sender_id = receiver_id;`);
+
+    // 3. Garantir configuração padrão SMTP (porta 587 STARTTLS) caso não exista ou ainda esteja com padrão legado sem senha
+    await client.query(
+      `INSERT INTO smtp_settings (id, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from, is_enabled)
+       VALUES (1, 'smtp.gmail.com', 587, 0, 'lucasdias20032002@gmail.com', '', 'travelSguide <lucasdias20032002@gmail.com>', 1)
+       ON CONFLICT (id) DO NOTHING`
+    );
+    await client.query(
+      `UPDATE smtp_settings
+       SET smtp_host = 'smtp.gmail.com',
+           smtp_port = 587,
+           smtp_secure = 0,
+           smtp_user = 'lucasdias20032002@gmail.com',
+           smtp_from = 'travelSguide <lucasdias20032002@gmail.com>',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 1
+         AND smtp_user = 'contato.softdesk@gmail.com'
+         AND COALESCE(smtp_pass, '') = ''`
+    );
+
+    // 4. Garantir usuário Admin
+    const adminEmail = "admin@travelsguide.com";
+    const existingAdmin = await client.query("SELECT * FROM users WHERE email = $1", [adminEmail]);
+    if (existingAdmin.rows.length === 0) {
+      await client.query(
+        "INSERT INTO users (name, email, password, role, pix_key) VALUES ($1, $2, $3, $4, $5)",
+        ["Admin", adminEmail, "admin123", "admin", "10907241956"]
+      );
+      console.log("Admin padrão criado no Neon.");
+    }
+
+    // 4. Garantir Guia e Passeios Iniciais
+    const guideEmail = "guia@exemplo.com";
+    let guideId: number;
+    const existingGuide = await client.query("SELECT * FROM users WHERE email = $1", [guideEmail]);
+    if (existingGuide.rows.length === 0) {
+      const guideRes = await client.query(
+        `INSERT INTO users (name, email, password, role, pix_key, is_verified, verification_status, bio, city, phone, cadastur, languages, specialties)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+        [
+          "João Silva",
+          guideEmail,
+          "guia123",
+          "guide",
+          "12345678900",
+          1,
+          "verified",
+          "Guia credenciado apaixonado por história, trilhas e cultura brasileira. Passeios personalizados com foco em segurança e autenticidade.",
+          "Florianópolis, SC",
+          "(48) 99659-7742",
+          "24.098765.10-1",
+          "Português, Inglês, Espanhol",
+          "Histórico, Trilhas, Gastronomia"
+        ]
+      );
+      guideId = guideRes.rows[0].id;
+      console.log("Guia padrão criado no Neon:", guideId);
+    } else {
+      guideId = existingGuide.rows[0].id;
+    }
+
+    // 5. Garantir passeios iniciais se a tabela tours estiver vazia
+    const tourCount = await client.query("SELECT COUNT(*) as c FROM tours");
+    if (parseInt(tourCount.rows[0].c, 10) === 0) {
+      await client.query(`
+        INSERT INTO tours (guide_id, title, description, price, location, address, lat, lng, available_dates, image_url)
+        VALUES 
+        ($1, 'Tour Histórico no Rio', 'Explore as belezas do centro histórico do Rio de Janeiro com um guia local credenciado.', 150.00, 'Rio de Janeiro, RJ', 'Praça XV de Novembro, s/n - Centro Histórico, Rio de Janeiro - RJ, 20010-010', -22.9035, -43.1729, '2026-02-25,2026-02-26,2026-02-27,2026-02-28', 'https://images.unsplash.com/photo-1483729558449-99ef09a8c325?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1516306580123-e6e52b1b7b5f?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=1200&auto=format&fit=crop'),
+        ($1, 'Trilha da Pedra do Baú', 'Uma aventura incrível nas montanhas de São Bento do Sapucaí com vista deslumbrante.', 220.00, 'São Bento do Sapucaí, SP', 'Estrada da Pedra do Baú, s/n - Bairro do Paiol Grande, São Bento do Sapucaí - SP, 12490-000', -22.6826, -45.6592, '2026-02-25,2026-02-27,2026-03-01', 'https://images.unsplash.com/photo-1580619305218-8423a7ef79b4?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?q=80&w=1200&auto=format&fit=crop'),
+        ($1, 'Gastronomia em Salvador', 'Descubra os melhores sabores e histórias da culinária baiana no Pelourinho e Mercado Modelo.', 180.00, 'Salvador, BA', 'Largo do Pelourinho, s/n - Pelourinho, Salvador - BA, 40026-280', -12.9714, -38.5080, '2026-02-26,2026-02-28', 'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1571407970349-bc81e7e96d47?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=1200&auto=format&fit=crop'),
+        ($1, 'Tour Histórico em Florianópolis', 'Explore as belezas e histórias do centro histórico da Ilha da Magia, Mercado Público e Praça XV com um guia local.', 150.00, 'Florianópolis, SC', 'Praça XV de Novembro, Centro Histórico, Florianópolis - SC, 88010-400', -27.5973, -48.5496, '2026-02-25,2026-02-26,2026-02-27,2026-02-28,2026-03-01,2026-03-02', 'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop')
+      `, [guideId]);
+      console.log("Passeios iniciais cadastrados no Neon.");
+    }
+
+    // 6. Garantir avaliações iniciais se a tabela reviews estiver vazia
+    const revCount = await client.query("SELECT COUNT(*) as c FROM reviews");
+    if (parseInt(revCount.rows[0].c, 10) === 0) {
+      const firstTour = await client.query("SELECT id FROM tours ORDER BY id ASC LIMIT 1");
+      const tourId = firstTour.rows.length > 0 ? firstTour.rows[0].id : 1;
+      await client.query(`
+        INSERT INTO reviews (tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar, created_at)
+        VALUES 
+        ($1, NULL, 5, 'Experiência sensacional! O guia João explicou a história com muita paixão e simpatia. Super recomendo!', 'Camila Martins', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '2 days'),
+        ($1, NULL, 5, 'Passeio imperdível. Ponto de encontro bem fácil pelo mapa e tudo muito pontual e seguro!', 'Rafael Nogueira', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '4 days'),
+        ($1, NULL, 4, 'Muito bom conhecer os detalhes do patrimônio histórico local e a culinária colonial. Vale muito a pena!', 'Fernanda Souza', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '6 days')
+      `, [tourId]);
+    }
+
+    // 6.5 Garantir páginas institucionais padrão (Home, Sobre, Ajuda, Termos, Privacidade)
+    const defaultPages = [
+      {
+        slug: "home",
+        title: "Descubra o mundo com guias locais",
+        subtitle: "Experiências autênticas, roteiros personalizados e a segurança de explorar novos destinos com quem realmente conhece cada canto.",
+        hero_image_url: "https://images.unsplash.com/photo-1502923466035-21b97aeb9ac4?q=80&w=1000&auto=format&fit=crop",
+        content_json: JSON.stringify({
+          hero_title_1: "Descubra o mundo com",
+          hero_title_highlight: "guias locais",
+          hero_subtitle: "Experiências autênticas, roteiros personalizados e a segurança de explorar novos destinos com quem realmente conhece cada canto.",
+          hero_explore_btn: "Explorar Passeios",
+          hero_guide_btn: "Seja um Guia",
+          pillars: [
+            {
+              title: "Pagamentos Seguros",
+              description: "Seu dinheiro fica protegido na plataforma até o passeio ser concluído."
+            },
+            {
+              title: "Guias Verificados",
+              description: "Todos os nossos guias passam por validação de documentos e experiência."
+            },
+            {
+              title: "Reserva Fácil",
+              description: "Escolha a data, adicione acompanhantes e receba seu voucher na hora."
+            }
+          ]
+        }),
+      },
+      {
+        slug: "about",
+        title: "Sobre Nós",
+        subtitle: "Transformando a forma como viajantes descobrem destinos e se conectam com guias locais.",
+        hero_image_url: "https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1000&auto=format&fit=crop",
+        content_json: JSON.stringify({
+          lead: "Nossa empresa nasceu com o propósito de transformar a forma como viajantes descobrem destinos e se conectam com guias locais em Santa Catarina.",
+          paragraphs: [
+            "Acreditamos que cada viagem deve ser uma experiência autêntica, segura e personalizada, aproximando pessoas e culturas de maneira simples e acessível. Criamos uma plataforma moderna que facilita o encontro entre quem deseja explorar e quem conhece profundamente cada detalhe da região."
+          ],
+          highlight: "O projeto foi desenvolvido pela SoftDesk, empresa especializada em soluções tecnológicas inovadoras e escaláveis. Com foco em performance, segurança e experiência do usuário, a SoftDesk aplicou as melhores práticas de desenvolvimento para garantir uma plataforma confiável e preparada para crescer.",
+          closing_paragraphs: [
+            "Nosso compromisso é valorizar o turismo local, fortalecer guias independentes e oferecer aos viajantes experiências únicas e memoráveis. Trabalhamos para criar um ambiente transparente, com avaliações reais, pagamentos seguros e comunicação facilitada.",
+            "Mais do que um aplicativo, somos um ecossistema que impulsiona a economia regional e promove conexões genuínas. Começamos em Santa Catarina, mas nossa visão é expandir para novos destinos, levando nossa proposta de turismo inteligente para todo o Brasil e, futuramente, para o mundo."
+          ],
+          closing_cta: "Estamos apenas no começo de uma jornada que une tecnologia, turismo e pessoas. E convidamos você a fazer parte dela."
+        }),
+      },
+      {
+        slug: "help",
+        title: "Central de Ajuda",
+        subtitle: "Como podemos ajudar você hoje?",
+        hero_image_url: "",
+        content_json: JSON.stringify({
+          whatsapp: "(48) 99659-7742",
+          whatsapp_url: "https://wa.me/5548996597742",
+          whatsapp_note: "* Apenas WhatsApp",
+          email: "contato.softdesk@gmail.com",
+          banner_title: "Ainda tem dúvidas?",
+          banner_description: "Nossa equipe está pronta para ajudar você a ter a melhor experiência possível em Santa Catarina.",
+          faqs: [
+            {
+              question: "Como funciona o pagamento via Pix?",
+              answer: "Após escolher data, horário e acompanhantes, você realiza o pagamento via Pix e envia o comprovante na reserva para liberação segura ao guia."
+            },
+            {
+              question: "Como falar com o guia antes do passeio?",
+              answer: "Use o chat em tempo real disponível na página do passeio ou no menu superior após entrar na sua conta."
+            }
+          ]
+        }),
+      },
+      {
+        slug: "terms",
+        title: "Termos de Uso",
+        subtitle: "Regras e condições gerais de utilização da travelSguide.",
+        hero_image_url: "",
+        content_json: JSON.stringify({
+          last_updated: "24 de fevereiro de 2026",
+          sections: [
+            { title: "1. Aceitação dos Termos", body: "Ao acessar e usar a plataforma travelSguide, você concorda em cumprir e estar vinculado a estes Termos de Uso. Se você não concordar com qualquer parte destes termos, não deverá utilizar nossos serviços." },
+            { title: "2. Descrição do Serviço", body: "A travelSguide é uma plataforma que conecta viajantes a guias de turismo locais em Santa Catarina. Facilitamos a reserva de passeios e experiências, mas não somos os prestadores diretos dos serviços de guia." },
+            { title: "3. Responsabilidades do Usuário", body: "Os usuários são responsáveis por fornecer informações precisas em seus perfis e reservas. Viajantes devem respeitar as orientações dos guias e as leis locais durante os passeios." },
+            { title: "4. Pagamentos e Cancelamentos", body: "Os pagamentos são processados de forma segura. O valor pago pelo viajante é retido pela plataforma e liberado ao guia somente após a realização do passeio ou autorização do viajante, garantindo segurança para ambas as partes." },
+            { title: "5. Propriedade Intelectual", body: "Todo o conteúdo da plataforma, incluindo design, textos e marcas, é de propriedade da travelSguide ou de seus licenciadores, sendo protegido por leis de direitos autorais." }
+          ]
+        }),
+      },
+      {
+        slug: "privacy",
+        title: "Política de Privacidade",
+        subtitle: "Transparência sobre coleta, uso e proteção de dados.",
+        hero_image_url: "",
+        content_json: JSON.stringify({
+          last_updated: "24 de fevereiro de 2026",
+          sections: [
+            { title: "1. Coleta de Informações", body: "Coletamos informações que você nos fornece diretamente, como nome, e-mail e dados de perfil, além de informações sobre suas reservas e interações na plataforma." },
+            { title: "2. Uso dos Dados", body: "Seus dados são utilizados para processar reservas, personalizar sua experiência, garantir a segurança da plataforma e enviar comunicações importantes sobre seus passeios." },
+            { title: "3. Compartilhamento de Informações", body: "Compartilhamos informações necessárias entre viajantes e guias para a realização dos passeios. Não vendemos seus dados pessoais a terceiros." },
+            { title: "4. Segurança", body: "Implementamos medidas de segurança técnicas e organizacionais para proteger seus dados contra acesso não autorizado ou perda." }
+          ]
+        }),
+      },
+    ];
+
+    for (const pg of defaultPages) {
+      await client.query(
+        `INSERT INTO site_pages (slug, title, subtitle, hero_image_url, content_json, is_published)
+         VALUES ($1, $2, $3, $4, $5, 1)
+         ON CONFLICT (slug) DO NOTHING`,
+        [pg.slug, pg.title, pg.subtitle, pg.hero_image_url, pg.content_json]
+      );
+    }
+
+    // 7. Atualizar as sequências dos IDs no Postgres para garantir auto-incremento contínuo
+    await client.query(`
+      SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 1), true);
+      SELECT setval(pg_get_serial_sequence('tours', 'id'), COALESCE((SELECT MAX(id) FROM tours), 1), true);
+      SELECT setval(pg_get_serial_sequence('bookings', 'id'), COALESCE((SELECT MAX(id) FROM bookings), 1), true);
+      SELECT setval(pg_get_serial_sequence('reviews', 'id'), COALESCE((SELECT MAX(id) FROM reviews), 1), true);
+      SELECT setval(pg_get_serial_sequence('messages', 'id'), COALESCE((SELECT MAX(id) FROM messages), 1), true);
+      SELECT setval(pg_get_serial_sequence('uploaded_media', 'id'), COALESCE((SELECT MAX(id) FROM uploaded_media), 1), true);
+      SELECT setval(pg_get_serial_sequence('guide_applications', 'id'), COALESCE((SELECT MAX(id) FROM guide_applications), 1), true);
+      SELECT setval(pg_get_serial_sequence('email_logs', 'id'), COALESCE((SELECT MAX(id) FROM email_logs), 1), true);
+      SELECT setval(pg_get_serial_sequence('email_recipients', 'id'), COALESCE((SELECT MAX(id) FROM email_recipients), 1), true);
+      SELECT setval(pg_get_serial_sequence('site_pages', 'id'), COALESCE((SELECT MAX(id) FROM site_pages), 1), true);
+    `);
+
+    console.log("Banco de dados Neon PostgreSQL inicializado e sincronizado com sucesso!");
+  } catch (error) {
+    console.error("Erro ao inicializar banco Neon PostgreSQL:", error);
+  } finally {
+    client.release();
+  }
+}
+
+async function startServer() {
+  // Initialize Neon PostgreSQL database schema, tables, indexes and seed data
+  await initDatabase();
+
+  const app = express();
+  const PORT = Number(process.env.PORT) || 3000;
+
+  // Static uploads directory & Network DB media serving
+  const uploadsDir = path.join(__dirname, "uploads");
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  // Serve persisted media directly from Neon PostgreSQL across the network
+  app.get("/uploads/:filename", async (req, res, next) => {
+    try {
+      const { filename } = req.params;
+      const result = await pool.query(
+        "SELECT mime_type, data FROM uploaded_media WHERE filename = $1",
+        [filename]
+      );
+      if (result.rows.length > 0) {
+        const media = result.rows[0];
+        res.setHeader("Content-Type", media.mime_type || "image/jpeg");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        return res.send(media.data);
+      }
+    } catch (err) {
+      console.error("Erro ao servir mídia do banco Neon:", err);
+    }
+    next();
+  });
+
+  app.use("/uploads", express.static(uploadsDir));
+
+  app.use(express.json({ limit: "25mb" }));
+  app.use(express.urlencoded({ limit: "25mb", extended: true }));
+
+  // Network database health endpoint
+  app.get("/api/health", async (req, res) => {
+    try {
+      const dbCheck = await pool.query("SELECT NOW() as server_time");
+      res.json({
+        status: "ok",
+        database: "neon-postgresql",
+        persistence: "network",
+        server_time: dbCheck.rows[0].server_time,
+      });
+    } catch (error) {
+      console.error("Database health check failed:", error);
+      res.status(500).json({ status: "error", database: "disconnected" });
+    }
+  });
+
+  // API Routes
+  app.get("/api/users/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        `SELECT id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
+                bio, city, phone, cadastur, languages, specialties, created_at
+         FROM users WHERE id = $1`,
+        [id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado" });
+      }
+      res.json(result.rows[0]);
+    } catch (error) {
+      console.error("Erro ao buscar usuário:", error);
+      res.status(500).json({ error: "Erro ao buscar usuário" });
+    }
+  });
+
+  app.put("/api/users/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { name, pix_key, avatar, bio, city, phone, cadastur, languages, specialties } = req.body;
+      const existing = await pool.query("SELECT * FROM users WHERE id = $1", [id]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado" });
+      }
+      const current = existing.rows[0];
+      const updated = await pool.query(
+        `UPDATE users 
+         SET name = $1, pix_key = $2, avatar = $3, bio = $4, city = $5, phone = $6, cadastur = $7, languages = $8, specialties = $9
+         WHERE id = $10
+         RETURNING id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
+                   bio, city, phone, cadastur, languages, specialties, created_at`,
+        [
+          name !== undefined ? name : current.name,
+          pix_key !== undefined ? pix_key : current.pix_key,
+          avatar !== undefined ? avatar : current.avatar,
+          bio !== undefined ? bio : current.bio,
+          city !== undefined ? city : current.city,
+          phone !== undefined ? phone : current.phone,
+          cadastur !== undefined ? cadastur : current.cadastur,
+          languages !== undefined ? languages : current.languages,
+          specialties !== undefined ? specialties : current.specialties,
+          id,
+        ]
+      );
+      res.json(updated.rows[0]);
+    } catch (error) {
+      console.error("Erro ao atualizar usuário:", error);
+      res.status(500).json({ error: "Erro ao atualizar dados do usuário" });
+    }
+  });
+  const SAFE_USER_RETURNING = `id, name, email, role, pix_key, is_verified, verification_status, verification_docs, provider, avatar, bio, city, phone, cadastur, languages, specialties, created_at`;
+
+  const AUTH_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const ALLOWED_RECIPIENT_TYPES = new Set(["traveler", "guide", "admin", "partner", "general"]);
+
+  const signAuthToken = (user: { id: number; email: string; role: string }) => {
+    const payloadObj = {
+      id: Number(user.id),
+      email: String(user.email),
+      role: String(user.role),
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    return `${payloadB64}.${sig}`;
+  };
+
+  const verifyAuthToken = (token: string | undefined | null) => {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [payloadB64, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+      if (!decoded || typeof decoded.exp !== "number" || Date.now() > decoded.exp) {
+        return null;
+      }
+      return decoded as { id: number; email: string; role: string; exp: number };
+    } catch {
+      return null;
+    }
+  };
+
+  const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    const verified = verifyAuthToken(token);
+    if (!verified || verified.role !== "admin") {
+      return res.status(401).json({ error: "Sessão administrativa não autenticada. Confirme sua senha de administrador." });
+    }
+    (req as any).adminUser = verified;
+    next();
+  };
+
+  // --- Restricted Admin Access Gate Helpers (scrypt + constant-time + HMAC) ---
+  const gateAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  const getClientIp = (req: express.Request) => {
+    const forwarded = (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim();
+    return forwarded || req.ip || "unknown";
+  };
+
+  const isGateRateLimited = (ip: string) => {
+    const now = Date.now();
+    const record = gateAttempts.get(ip);
+    if (!record) return false;
+    if (now > record.resetAt) {
+      gateAttempts.delete(ip);
+      return false;
+    }
+    return record.count >= 8;
+  };
+
+  const recordGateFailure = (ip: string) => {
+    const now = Date.now();
+    const record = gateAttempts.get(ip);
+    if (!record || now > record.resetAt) {
+      gateAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    } else {
+      record.count += 1;
+    }
+  };
+
+  const hashPasscodeScrypt = (passcode: string) => {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derived = crypto.scryptSync(passcode, salt, 64, { N: 16384, r: 8, p: 1 }).toString("hex");
+    return `${salt}:${derived}`;
+  };
+
+  const verifyPasscodeScrypt = (passcode: string, storedHash: string) => {
+    const parts = storedHash.split(":");
+    if (parts.length !== 2) return false;
+    const [salt, hashHex] = parts;
+    if (!salt || !hashHex) return false;
+    try {
+      const derivedBuf = crypto.scryptSync(passcode, salt, 64, { N: 16384, r: 8, p: 1 });
+      const storedBuf = Buffer.from(hashHex, "hex");
+      return derivedBuf.length === storedBuf.length && crypto.timingSafeEqual(derivedBuf, storedBuf);
+    } catch {
+      return false;
+    }
+  };
+
+  const compareSecretConstantTime = (candidate: string, expected: string) => {
+    const digestA = crypto.createHash("sha256").update(candidate, "utf8").digest();
+    const digestB = crypto.createHash("sha256").update(expected, "utf8").digest();
+    return crypto.timingSafeEqual(digestA, digestB);
+  };
+
+  const signGateToken = () => {
+    const payloadObj = {
+      scope: "admin_gate",
+      exp: Date.now() + 12 * 60 * 60 * 1000,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    return `${payloadB64}.${sig}`;
+  };
+
+  const verifyGateToken = (token: string | undefined | null) => {
+    if (!token || typeof token !== "string") return false;
+    const parts = token.split(".");
+    if (parts.length !== 2) return false;
+    const [payloadB64, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return false;
+    }
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+      return decoded?.scope === "admin_gate" && typeof decoded?.exp === "number" && Date.now() <= decoded.exp;
+    } catch {
+      return false;
+    }
+  };
+
+  const isScryptHash = (value: unknown): value is string =>
+    typeof value === "string" && /^[0-9a-f]{32}:[0-9a-f]{128}$/i.test(value.trim());
+
+  const verifyUserPassword = (candidate: string, stored: string | null | undefined) => {
+    if (!candidate || typeof stored !== "string" || !stored) return false;
+    if (isScryptHash(stored)) {
+      return verifyPasscodeScrypt(candidate, stored.trim());
+    }
+    return compareSecretConstantTime(candidate, stored);
+  };
+
+  const requireGateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const gateHeader = typeof req.headers["x-admin-gate-token"] === "string" ? req.headers["x-admin-gate-token"].trim() : "";
+    if (!verifyGateToken(gateHeader)) {
+      return res.status(401).json({
+        error: "Desbloqueie primeiro a senha do acesso restrito antes de configurar a conta de administrador.",
+      });
+    }
+    next();
+  };
+
+  const stripPasswordField = (row: Record<string, any>) => {
+    const { password: _ignored, ...safe } = row;
+    return safe;
+  };
+
+  const getAdminGateState = async () => {
+    const envPasscode = (process.env.ADMIN_ACCESS_PASSCODE || "").trim();
+    if (envPasscode) {
+      return {
+        has_passcode: true,
+        source: "env" as const,
+        envPasscode,
+        dbHash: "",
+      };
+    }
+    try {
+      const res = await pool.query("SELECT passcode_hash FROM admin_gate_settings WHERE id = 1");
+      const dbHash = (res.rows[0]?.passcode_hash || "").trim();
+      if (dbHash) {
+        return {
+          has_passcode: true,
+          source: "database" as const,
+          envPasscode: "",
+          dbHash,
+        };
+      }
+    } catch {
+      // Fallback unclaimed if query fails before init
+    }
+    return {
+      has_passcode: false,
+      source: "unclaimed" as const,
+      envPasscode: "",
+      dbHash: "",
+    };
+  };
+
+  const escapeHtml = (str: string) =>
+    str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const sanitizeHeader = (str: string) => str.replace(/[\r\n]+/g, " ").trim();
+  const isValidEmail = (email: string) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email);
+  const isValidSmtpHost = (host: string) => /^[a-zA-Z0-9.-]{3,253}$/.test(host) && !host.startsWith(".") && !host.endsWith(".");
+
+  const isAllowedAppOrigin = (origin: string) => {
+    try {
+      const parsed = new URL(origin);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === "https:" && host.endsWith(".run.app")) return true;
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && (host === "localhost" || host === "127.0.0.1")) {
+        return true;
+      }
+      if (process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL") {
+        const envOrigin = new URL(process.env.APP_URL).origin;
+        if (parsed.origin === envOrigin) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveAppOrigin = (req: express.Request, requestedOrigin?: unknown) => {
+    const envAppUrl = (process.env.APP_URL || "").trim();
+    if (envAppUrl && envAppUrl !== "MY_APP_URL") {
+      try {
+        return new URL(envAppUrl).origin;
+      } catch {
+        // Fallback below
+      }
+    }
+    if (typeof requestedOrigin === "string" && isAllowedAppOrigin(requestedOrigin)) {
+      return new URL(requestedOrigin).origin;
+    }
+    const protoHeader = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() || req.protocol || "https";
+    const hostHeader = (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() || req.get("host") || "";
+    const candidate = `${protoHeader}://${hostHeader}`;
+    if (isAllowedAppOrigin(candidate)) {
+      return new URL(candidate).origin;
+    }
+    return "http://localhost:3000";
+  };
+
+  const signOAuthState = (payload: { role: string; redirectUri: string; origin: string }) => {
+    const stateObj = {
+      nonce: crypto.randomBytes(16).toString("hex"),
+      role: payload.role === "guide" ? "guide" : "traveler",
+      redirectUri: payload.redirectUri,
+      origin: payload.origin,
+      exp: Date.now() + 10 * 60 * 1000,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(stateObj)).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    return `${payloadB64}.${sig}`;
+  };
+
+  const verifyOAuthState = (state: unknown) => {
+    if (!state || typeof state !== "string") return null;
+    const parts = state.split(".");
+    if (parts.length !== 2) return null;
+    const [payloadB64, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+      if (!decoded || typeof decoded.exp !== "number" || Date.now() > decoded.exp) {
+        return null;
+      }
+      return decoded as { nonce: string; role: "traveler" | "guide"; redirectUri: string; origin: string; exp: number };
+    } catch {
+      return null;
+    }
+  };
+
+  const serializeScriptJson = (data: unknown) =>
+    JSON.stringify(data)
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e")
+      .replace(/&/g, "\\u0026");
+
+  interface EffectiveSmtpConfig {
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    pass: string;
+    from: string;
+    is_enabled: boolean;
+    password_source: "database" | "env" | "none";
+    updated_at: string | null;
+  }
+
+  const readEnvFallbackMap = (): Record<string, string> => {
+    const merged: Record<string, string> = {};
+    for (const relPath of ["python_backend/.env", ".env"]) {
+      try {
+        const fullPath = path.join(__dirname, relPath);
+        if (fs.existsSync(fullPath)) {
+          const parsed = dotenv.parse(fs.readFileSync(fullPath, "utf8"));
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string" && v.trim() !== "") {
+              merged[k] = v;
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable optional .env files
+      }
+    }
+    return merged;
+  };
+
+  const normalizeSmtpPassword = (rawPass: string, host: string): string => {
+    const trimmed = rawPass.trim();
+    if (host.toLowerCase().includes("gmail") && /^([a-z0-9]{4}\s+){3}[a-z0-9]{4}$/i.test(trimmed)) {
+      return trimmed.replace(/\s+/g, "");
+    }
+    return rawPass;
+  };
+
+  const getEffectiveSmtpConfig = async (): Promise<EffectiveSmtpConfig> => {
+    let row: any = null;
+    try {
+      const res = await pool.query("SELECT * FROM smtp_settings WHERE id = 1");
+      row = res.rows[0] || null;
+    } catch {
+      row = null;
+    }
+
+    const fileEnv = readEnvFallbackMap();
+    const explicitEnvHost = (fileEnv.SMTP_HOST || process.env.SMTP_HOST || "").trim();
+    const explicitEnvPort = Number(fileEnv.SMTP_PORT || process.env.SMTP_PORT || 0);
+    const explicitEnvUser = (fileEnv.SMTP_USER || process.env.SMTP_USER || "").trim();
+    const envPass = fileEnv.SMTP_PASS || process.env.SMTP_PASS || "";
+    const explicitEnvFrom = (fileEnv.SMTP_FROM || process.env.SMTP_FROM || "").trim();
+
+    const dbHost = (row?.smtp_host || "").trim();
+    const dbUser = (row?.smtp_user || "").trim();
+    const dbPass = row?.smtp_pass || "";
+    const dbFrom = (row?.smtp_from || "").trim();
+
+    const usingEnvCredentials = !dbPass && Boolean(envPass);
+    const host = (usingEnvCredentials && explicitEnvHost) || dbHost || explicitEnvHost || "smtp.gmail.com";
+    const port =
+      usingEnvCredentials && explicitEnvPort
+        ? explicitEnvPort
+        : row?.smtp_port
+          ? Number(row.smtp_port)
+          : explicitEnvPort || 587;
+    const secure =
+      port === 465
+        ? true
+        : port === 587
+          ? false
+          : row
+            ? Boolean(Number(row.smtp_secure))
+            : false;
+    const user = (usingEnvCredentials && explicitEnvUser) || dbUser || explicitEnvUser || "lucasdias20032002@gmail.com";
+    const rawPass = dbPass || envPass;
+    const pass = rawPass ? normalizeSmtpPassword(rawPass, host) : "";
+    const from =
+      (usingEnvCredentials && explicitEnvFrom) ||
+      (usingEnvCredentials && explicitEnvUser ? `travelSguide <${user}>` : "") ||
+      dbFrom ||
+      explicitEnvFrom ||
+      `travelSguide <${user}>`;
+    const is_enabled = row ? Boolean(Number(row.is_enabled)) : true;
+    const password_source: "database" | "env" | "none" = dbPass ? "database" : envPass ? "env" : "none";
+
+    return {
+      host,
+      port,
+      secure,
+      user,
+      pass,
+      from,
+      is_enabled,
+      password_source,
+      updated_at: row?.updated_at || null,
+    };
+  };
+
+  const createEmailTransporter = (cfg: EffectiveSmtpConfig) => {
+    const useDirectTls = cfg.port === 465 ? true : cfg.port === 587 ? false : cfg.secure;
+    return nodemailer.createTransport({
+      host: cfg.host,
+      port: cfg.port,
+      secure: useDirectTls,
+      requireTLS: !useDirectTls && cfg.port === 587,
+      auth: cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
+      connectionTimeout: 12000,
+      greetingTimeout: 12000,
+      socketTimeout: 15000,
+    });
+  };
+
+  const dispatchTrackedEmail = async ({
+    userId,
+    recipientEmail,
+    recipientName,
+    emailType,
+    subject,
+    textBody,
+    htmlBody,
+  }: {
+    userId: number | null;
+    recipientEmail: string;
+    recipientName: string;
+    emailType: string;
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+  }) => {
+    const cleanEmail = sanitizeHeader(recipientEmail);
+    const cleanName = sanitizeHeader(recipientName || cleanEmail.split("@")[0] || "Usuário");
+    const cleanSubject = sanitizeHeader(subject);
+    const cfg = await getEffectiveSmtpConfig();
+
+    let status = "pending_smtp";
+    let messageId: string | null = null;
+    let errorMsg: string | null = null;
+
+    if (!cfg.is_enabled) {
+      status = "pending_smtp";
+      errorMsg = "Disparo SMTP desativado nas configurações do administrador.";
+    } else if (cfg.pass) {
+      try {
+        const transporter = createEmailTransporter(cfg);
+        const info = await transporter.sendMail({
+          from: sanitizeHeader(cfg.from),
+          to: cleanEmail,
+          subject: cleanSubject,
+          text: textBody,
+          html: htmlBody,
+        });
+        status = "sent";
+        messageId = info.messageId || null;
+        console.log(`E-mail (${emailType}) enviado para ${cleanEmail} (messageId=${messageId})`);
+      } catch (err: any) {
+        status = "failed";
+        errorMsg = err?.message || "Falha ao enviar e-mail via SMTP";
+        console.error(`Erro ao enviar e-mail (${emailType}) para ${cleanEmail}:`, err?.message || err);
+      }
+    } else {
+      errorMsg = "Senha SMTP não configurada no painel ou nas variáveis de ambiente.";
+    }
+
+    let logId: number | null = null;
+    try {
+      const logRes = await pool.query(
+        `INSERT INTO email_logs (user_id, recipient_email, recipient_name, email_type, subject, status, provider_message_id, error_message)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        [userId, cleanEmail, cleanName, emailType, cleanSubject, status, messageId, errorMsg]
+      );
+      logId = logRes.rows[0]?.id ?? null;
+    } catch (logErr) {
+      console.error("Erro ao gravar histórico de e-mail no Neon:", logErr);
+    }
+
+    return {
+      sent: status === "sent",
+      status,
+      log_id: logId,
+      recipient_email: cleanEmail,
+      error_message: errorMsg,
+      message:
+        status === "sent"
+          ? `E-mail enviado com sucesso para ${cleanEmail}.`
+          : errorMsg || `E-mail registrado na fila para ${cleanEmail}.`,
+    };
+  };
+
+  const sendWelcomeEmail = async ({
+    userId,
+    name,
+    email,
+    role,
+  }: {
+    userId: number | null;
+    name: string;
+    email: string;
+    role: string;
+  }) => {
+    const cleanEmail = sanitizeHeader(email);
+    const cleanName = sanitizeHeader(name || cleanEmail.split("@")[0] || "Viajante");
+    const safeNameHtml = escapeHtml(cleanName);
+    const safeEmailHtml = escapeHtml(cleanEmail);
+    const isGuide = role === "guide";
+    const roleLabel = isGuide ? "Guia Credenciado" : role === "admin" ? "Administrador" : "Viajante";
+    const appUrl = (process.env.APP_URL || "https://travelsguide.com").replace(/\/+$/, "");
+    const safeAppUrl = escapeHtml(appUrl);
+    const targetPath = isGuide ? "/my-tours" : role === "admin" ? "/admin" : "/tours";
+    const ctaText = isGuide ? "Acessar Painel do Guia" : role === "admin" ? "Acessar Painel Admin" : "Explorar Passeios";
+    const subject = `Bem-vindo(a) à travelSguide, ${cleanName}!`;
+
+    const textBody = [
+      `Olá, ${cleanName}!`,
+      "",
+      `Sua conta (${roleLabel}) foi criada com sucesso na plataforma travelSguide.`,
+      isGuide
+        ? "Acesse o Painel do Guia para completar seu perfil (Cadastur, Chave Pix, cidade e biografia) e cadastrar seus passeios com roteiro, fotos e rotas no mapa."
+        : "Agora você pode explorar passeios locais, verificar itinerários completos, conversar diretamente com os guias pelo chat e fazer reservas com pagamento Pix.",
+      "",
+      `Acesse: ${appUrl}${targetPath}`,
+      "",
+      "Equipe travelSguide",
+    ].join("\n");
+
+    const htmlBody = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+        <div style="background: #2563eb; padding: 28px 32px; color: #ffffff;">
+          <p style="margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.85;">travelSguide</p>
+          <h1 style="margin: 0; font-size: 22px; font-weight: 700;">Bem-vindo(a), ${safeNameHtml}!</h1>
+        </div>
+        <div style="padding: 28px 32px; color: #18181b; line-height: 1.6; font-size: 15px;">
+          <p style="margin-top: 0;">Seu cadastro na plataforma <strong>travelSguide</strong> foi confirmado com sucesso.</p>
+          <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 20px 0; font-size: 14px;">
+            <p style="margin: 0 0 6px;"><strong>Nome:</strong> ${safeNameHtml}</p>
+            <p style="margin: 0 0 6px;"><strong>E-mail:</strong> ${safeEmailHtml}</p>
+            <p style="margin: 0;"><strong>Perfil:</strong> ${roleLabel}</p>
+          </div>
+          ${
+            isGuide
+              ? `<p>Como <strong>Guia Parceiro</strong>, você já pode acessar sua área administrativa para configurar sua chave Pix, Cadastur, biografia e cadastrar passeios com fotos, etapas do roteiro e rotas no mapa.</p>`
+              : `<p>Como <strong>Viajante</strong>, você já pode explorar destinos brasileiros, tirar dúvidas em tempo real com os guias pelo chat e reservar suas experiências com segurança via Pix.</p>`
+          }
+          <div style="margin: 28px 0 12px;">
+            <a href="${safeAppUrl}${targetPath}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 24px; border-radius: 10px; font-size: 14px;">
+              ${ctaText}
+            </a>
+          </div>
+          <hr style="border: 0; border-top: 1px solid #e4e4e7; margin: 24px 0;">
+          <p style="margin: 0; font-size: 12px; color: #71717a;">
+            Precisa de ajuda? Fale conosco em contato.softdesk@gmail.com.
+          </p>
+        </div>
+      </div>
+    `;
+
+    const result = await dispatchTrackedEmail({
+      userId,
+      recipientEmail: cleanEmail,
+      recipientName: cleanName,
+      emailType: "welcome",
+      subject,
+      textBody,
+      htmlBody,
+    });
+
+    return {
+      sent: result.sent,
+      status: result.status,
+      log_id: result.log_id,
+      recipient_email: result.recipient_email,
+      error_message: result.error_message,
+      message: result.sent
+        ? `E-mail de boas-vindas enviado para ${cleanEmail}.`
+        : result.status === "failed"
+          ? `Cadastro confirmado, mas o envio do e-mail falhou: ${result.error_message || "verifique usuário e Senha de App SMTP."}`
+          : `Cadastro confirmado! E-mail de boas-vindas registrado para ${cleanEmail}.`,
+    };
+  };
+
+  app.post("/api/login", async (req, res) => {
+    try {
+      const { email, password } = req.body || {};
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPass = typeof password === "string" ? password : "";
+      if (!cleanEmail || !cleanPass) {
+        return res.status(400).json({ error: "Informe e-mail e senha." });
+      }
+      const result = await pool.query(
+        `SELECT ${SAFE_USER_RETURNING}, password FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        [cleanEmail]
+      );
+      if (result.rows.length === 0) {
+        return res.status(401).json({ error: "E-mail ou senha incorretos." });
+      }
+      const rawUser = result.rows[0];
+      if (!verifyUserPassword(cleanPass, rawUser.password)) {
+        return res.status(401).json({ error: "E-mail ou senha incorretos." });
+      }
+      const user = stripPasswordField(rawUser);
+      const auth_token = signAuthToken(user as { id: number; email: string; role: string });
+      res.json({ ...user, auth_token });
+    } catch (error) {
+      console.error("Erro no login:", error);
+      res.status(500).json({ error: "Erro interno no servidor" });
+    }
+  });
+
+  app.post("/api/admin/verify-session", async (req, res) => {
+    try {
+      const { email, password } = req.body || {};
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPass = typeof password === "string" ? password : "";
+      if (!cleanEmail || !cleanPass) {
+        return res.status(400).json({ error: "Informe o e-mail e a senha do administrador." });
+      }
+      const result = await pool.query(
+        `SELECT ${SAFE_USER_RETURNING}, password FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        [cleanEmail]
+      );
+      if (result.rows.length === 0) {
+        return res.status(401).json({ error: "Credenciais de administrador inválidas. Verifique o e-mail e a senha." });
+      }
+      const rawUser = result.rows[0];
+      if (!verifyUserPassword(cleanPass, rawUser.password)) {
+        return res.status(401).json({ error: "Credenciais de administrador inválidas. Verifique o e-mail e a senha." });
+      }
+      if (rawUser.role !== "admin") {
+        return res.status(403).json({
+          error: "Esta conta não possui perfil de administrador. Use a aba 'Configurar Admin' para vinculá-la.",
+        });
+      }
+      if (!isScryptHash(rawUser.password)) {
+        const upgraded = hashPasscodeScrypt(cleanPass);
+        await pool.query("UPDATE users SET password = $1 WHERE id = $2", [upgraded, rawUser.id]).catch(() => {});
+      }
+      const adminUser = stripPasswordField(rawUser);
+      const auth_token = signAuthToken(adminUser as { id: number; email: string; role: string });
+      res.json({ ...adminUser, auth_token });
+    } catch (error) {
+      console.error("Erro ao verificar sessão administrativa:", error);
+      res.status(500).json({ error: "Erro ao verificar sessão administrativa" });
+    }
+  });
+
+  app.post("/api/register", async (req, res) => {
+    const { name, email, password, role } = req.body;
+    const cleanName = typeof name === "string" ? name.trim() : "";
+    const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const cleanPassword = typeof password === "string" ? password : "";
+    const safeRole = role === "guide" ? "guide" : "traveler";
+
+    if (!cleanName || !cleanEmail || !cleanPassword) {
+      return res.status(400).json({ error: "Nome, e-mail e senha são obrigatórios." });
+    }
+    if (!isValidEmail(cleanEmail)) {
+      return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
+    }
+
+    try {
+      const hashedPassword = hashPasscodeScrypt(cleanPassword);
+      const result = await pool.query(
+        `INSERT INTO users (name, email, password, role) VALUES ($1, $2, $3, $4) RETURNING ${SAFE_USER_RETURNING}`,
+        [cleanName, cleanEmail, hashedPassword, safeRole]
+      );
+      const user = result.rows[0];
+      const email_notification = await sendWelcomeEmail({
+        userId: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      });
+      res.json({ ...user, email_notification });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        res.status(400).json({ error: "E-mail já cadastrado na plataforma." });
+      } else {
+        console.error("Erro no registro:", error);
+        res.status(500).json({ error: "Internal server error" });
+      }
+    }
+  });
+
+  app.post("/api/auth/social", async (req, res) => {
+    const { name, email, role, provider, avatar } = req.body || {};
+    const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      return res.status(400).json({ error: "E-mail válido é obrigatório para autenticação" });
+    }
+    const allowedProviders = new Set(["google", "apple", "facebook", "social"]);
+    const safeProvider = allowedProviders.has(String(provider)) ? String(provider) : "social";
+
+    try {
+      // Check if user already exists
+      const existing = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE LOWER(email) = $1`, [cleanEmail]);
+      if (existing.rows.length > 0) {
+        let user = existing.rows[0];
+        // Update avatar/provider if provided
+        if ((avatar && !user.avatar) || !user.provider) {
+          const updateRes = await pool.query(
+            `UPDATE users SET avatar = COALESCE(NULLIF(avatar, ''), $1), provider = COALESCE(NULLIF(provider, ''), $2) WHERE id = $3 RETURNING ${SAFE_USER_RETURNING}`,
+            [avatar || "", safeProvider, user.id]
+          );
+          user = updateRes.rows[0];
+        }
+        const auth_token = user.role === "admin" ? signAuthToken(user) : undefined;
+        return res.json(auth_token ? { ...user, auth_token } : user);
+      }
+
+      // If user does not exist, create new user with chosen role
+      const userName = (typeof name === "string" && name.trim()) || cleanEmail.split("@")[0];
+      const safeRole = role === "guide" ? "guide" : "traveler";
+      const dummyPassword = `oauth_${safeProvider}_${crypto.randomBytes(20).toString("hex")}`;
+      const result = await pool.query(
+        `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${SAFE_USER_RETURNING}`,
+        [userName, cleanEmail, dummyPassword, safeRole, safeProvider, avatar || ""]
+      );
+
+      const newUser = result.rows[0];
+      const email_notification = await sendWelcomeEmail({
+        userId: newUser.id,
+        name: newUser.name,
+        email: newUser.email,
+        role: newUser.role,
+      });
+
+      res.json({ ...newUser, email_notification });
+    } catch (error: any) {
+      console.error("Erro na autenticação social:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao processar autenticação social" });
+    }
+  });
+
+  app.get("/api/auth/facebook/url", (req, res) => {
+    const appId = (process.env.FACEBOOK_APP_ID || "").trim();
+    const appSecret = (process.env.FACEBOOK_APP_SECRET || "").trim();
+    const role = req.query.role === "guide" ? "guide" : "traveler";
+    const appOrigin = resolveAppOrigin(req, req.query.origin);
+    const redirectUri = `${appOrigin}/auth/facebook/callback`;
+
+    if (!appId || !appSecret) {
+      return res.json({
+        configured: false,
+        redirect_uri: redirectUri,
+      });
+    }
+
+    const state = signOAuthState({ role, redirectUri, origin: appOrigin });
+    const params = new URLSearchParams({
+      client_id: appId,
+      redirect_uri: redirectUri,
+      state,
+      scope: "email,public_profile",
+      response_type: "code",
+    });
+
+    res.json({
+      configured: true,
+      url: `https://www.facebook.com/v20.0/dialog/oauth?${params.toString()}`,
+      redirect_uri: redirectUri,
+    });
+  });
+
+  const handleFacebookCallback = async (req: express.Request, res: express.Response) => {
+    const renderPopupResult = (payload: Record<string, unknown>, statusMessage: string) => {
+      const safeJson = serializeScriptJson(payload);
+      const safeMsg = escapeHtml(statusMessage);
+      return res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").send(`<!doctype html>
+<html lang="pt-BR">
+  <head><meta charset="utf-8"><title>Facebook Login · travelSguide</title></head>
+  <body style="font-family: sans-serif; padding: 32px; text-align: center; color: #18181b;">
+    <p>${safeMsg}</p>
+    <script>
+      (function () {
+        var payload = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(payload, '*');
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+  </body>
+</html>`);
+    };
+
+    try {
+      const fbError = typeof req.query.error === "string" ? req.query.error : "";
+      if (fbError) {
+        const desc = typeof req.query.error_description === "string" ? req.query.error_description : "Autenticação cancelada no Facebook.";
+        return renderPopupResult(
+          { type: "FACEBOOK_OAUTH_ERROR", error: desc },
+          "Autenticação cancelada. Você pode fechar esta janela."
+        );
+      }
+
+      const code = typeof req.query.code === "string" ? req.query.code : "";
+      const verifiedState = verifyOAuthState(req.query.state);
+      if (!code || !verifiedState) {
+        return renderPopupResult(
+          { type: "FACEBOOK_OAUTH_ERROR", error: "Sessão OAuth inválida ou expirada. Tente novamente." },
+          "Sessão expirada. Feche esta janela e tente novamente."
+        );
+      }
+
+      const appId = (process.env.FACEBOOK_APP_ID || "").trim();
+      const appSecret = (process.env.FACEBOOK_APP_SECRET || "").trim();
+      if (!appId || !appSecret) {
+        return renderPopupResult(
+          { type: "FACEBOOK_OAUTH_ERROR", error: "Credenciais do aplicativo Facebook não configuradas no servidor." },
+          "Integração Facebook não configurada no servidor."
+        );
+      }
+
+      const tokenParams = new URLSearchParams({
+        client_id: appId,
+        redirect_uri: verifiedState.redirectUri,
+        client_secret: appSecret,
+        code,
+      });
+
+      const tokenRes = await fetch(`https://graph.facebook.com/v20.0/oauth/access_token?${tokenParams.toString()}`);
+      const tokenData: any = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenData.access_token) {
+        return renderPopupResult(
+          { type: "FACEBOOK_OAUTH_ERROR", error: tokenData?.error?.message || "Falha ao trocar código de autorização do Facebook." },
+          "Não foi possível concluir a autenticação com o Facebook."
+        );
+      }
+
+      const profileRes = await fetch("https://graph.facebook.com/v20.0/me?fields=id,name,email,picture.type(large)", {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      const profile: any = await profileRes.json().catch(() => ({}));
+      if (!profileRes.ok || !profile?.id) {
+        return renderPopupResult(
+          { type: "FACEBOOK_OAUTH_ERROR", error: "Não foi possível obter os dados básicos da conta Facebook." },
+          "Falha ao ler perfil do Facebook."
+        );
+      }
+
+      const fbEmail = typeof profile.email === "string" ? profile.email.trim().toLowerCase() : "";
+      if (!fbEmail || !isValidEmail(fbEmail)) {
+        return renderPopupResult(
+          {
+            type: "FACEBOOK_OAUTH_ERROR",
+            error: "Sua conta do Facebook não forneceu um e-mail válido. Autorize a permissão de e-mail ou utilize outro método.",
+          },
+          "E-mail não compartilhado pelo Facebook."
+        );
+      }
+
+      const fbName = (typeof profile.name === "string" && profile.name.trim()) || fbEmail.split("@")[0];
+      const fbAvatar = typeof profile?.picture?.data?.url === "string" ? profile.picture.data.url : "";
+
+      const existing = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE LOWER(email) = $1`, [fbEmail]);
+      let connectedUser: any;
+      let email_notification: any = null;
+
+      if (existing.rows.length > 0) {
+        connectedUser = existing.rows[0];
+        if ((fbAvatar && !connectedUser.avatar) || !connectedUser.provider) {
+          const upd = await pool.query(
+            `UPDATE users SET avatar = COALESCE(NULLIF(avatar, ''), $1), provider = COALESCE(NULLIF(provider, ''), 'facebook') WHERE id = $2 RETURNING ${SAFE_USER_RETURNING}`,
+            [fbAvatar, connectedUser.id]
+          );
+          connectedUser = upd.rows[0];
+        }
+      } else {
+        const dummyPassword = `oauth_facebook_${crypto.randomBytes(24).toString("hex")}`;
+        const insertRes = await pool.query(
+          `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, 'facebook', $5) RETURNING ${SAFE_USER_RETURNING}`,
+          [fbName, fbEmail, dummyPassword, verifiedState.role, fbAvatar]
+        );
+        connectedUser = insertRes.rows[0];
+        email_notification = await sendWelcomeEmail({
+          userId: connectedUser.id,
+          name: connectedUser.name,
+          email: connectedUser.email,
+          role: connectedUser.role,
+        });
+      }
+
+      return renderPopupResult(
+        {
+          type: "FACEBOOK_OAUTH_SUCCESS",
+          user: connectedUser,
+          email_notification,
+        },
+        "Conta Facebook conectada com sucesso! Redirecionando..."
+      );
+    } catch (error) {
+      console.error("Erro no callback Facebook OAuth:", error);
+      return renderPopupResult(
+        { type: "FACEBOOK_OAUTH_ERROR", error: "Erro interno ao conectar conta do Facebook." },
+        "Erro interno ao processar autenticação."
+      );
+    }
+  };
+
+  app.get(["/auth/facebook/callback", "/auth/facebook/callback/"], handleFacebookCallback);
+
+  app.get("/api/tours", async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT 
+          tours.*, 
+          users.name as guide_name,
+          users.is_verified,
+          users.pix_key as guide_pix_key,
+          users.avatar as guide_avatar,
+          users.cadastur as guide_cadastur,
+          users.city as guide_city,
+          COALESCE(ROUND(AVG(reviews.rating)::numeric, 1), 0)::float as rating,
+          COUNT(reviews.id)::int as review_count
+        FROM tours 
+        JOIN users ON tours.guide_id = users.id
+        LEFT JOIN reviews ON tours.id = reviews.tour_id
+        GROUP BY tours.id, users.name, users.is_verified, users.pix_key, users.avatar, users.cadastur, users.city
+        ORDER BY tours.id DESC
+      `);
+      const tours = result.rows.map((t) => ({
+        ...t,
+        price: parseFloat(t.price),
+        rating: parseFloat(t.rating) || 0,
+        review_count: parseInt(t.review_count, 10) || 0,
+      }));
+      res.json(tours);
+    } catch (error) {
+      console.error("Erro ao listar passeios:", error);
+      res.status(500).json({ error: "Erro ao buscar passeios" });
+    }
+  });
+
+  app.get("/api/tours/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(`
+        SELECT 
+          tours.*, 
+          users.name as guide_name,
+          users.is_verified,
+          users.pix_key as guide_pix_key,
+          users.avatar as guide_avatar,
+          users.cadastur as guide_cadastur,
+          users.city as guide_city,
+          COALESCE(ROUND(AVG(reviews.rating)::numeric, 1), 0)::float as rating,
+          COUNT(reviews.id)::int as review_count
+        FROM tours 
+        JOIN users ON tours.guide_id = users.id
+        LEFT JOIN reviews ON tours.id = reviews.tour_id
+        WHERE tours.id = $1
+        GROUP BY tours.id, users.name, users.is_verified, users.pix_key, users.avatar, users.cadastur, users.city
+      `, [id]);
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado" });
+      }
+      const tour = result.rows[0];
+      res.json({
+        ...tour,
+        price: parseFloat(tour.price),
+        rating: parseFloat(tour.rating) || 0,
+        review_count: parseInt(tour.review_count, 10) || 0,
+      });
+    } catch (error: any) {
+      console.error("Erro ao buscar passeio:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao buscar passeio" });
+    }
+  });
+
+  app.post("/api/tours", async (req, res) => {
+    try {
+      const {
+        guide_id, title, description, price, location, address, lat, lng,
+        available_dates, available_times, image_url, itinerary_details,
+        category, duration, difficulty, max_group_size, tour_languages,
+        cancellation_policy, accessibility_info
+      } = req.body;
+      if (!guide_id || !title || !price || !location) {
+        return res.status(400).json({ error: "Título, preço, localização e guia são obrigatórios." });
+      }
+
+      // Default fallback scenic image if none provided
+      const defaultImg =
+        image_url && image_url.trim() !== ""
+          ? image_url.trim()
+          : `https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80`;
+
+      const tourAddress = address && address.trim() !== "" ? address.trim() : location;
+      const tourLat = lat !== undefined && lat !== null && lat !== "" ? Number(lat) : null;
+      const tourLng = lng !== undefined && lng !== null && lng !== "" ? Number(lng) : null;
+
+      let itineraryObj: any = null;
+      if (itinerary_details) {
+        itineraryObj = typeof itinerary_details === "string" ? (() => { try { return JSON.parse(itinerary_details); } catch { return null; } })() : itinerary_details;
+      }
+      const serializedItinerary = itinerary_details
+        ? (typeof itinerary_details === "string" ? itinerary_details : JSON.stringify(itinerary_details))
+        : null;
+
+      const resolvedDuration = duration || itineraryObj?.duration || null;
+      const resolvedDifficulty = difficulty || itineraryObj?.difficulty || null;
+      const resolvedMaxGroup = max_group_size !== undefined && max_group_size !== null && max_group_size !== ""
+        ? Number(max_group_size)
+        : (itineraryObj?.max_group_size ? Number(itineraryObj.max_group_size) : null);
+
+      const guideRes = await pool.query(
+        "SELECT id, name, is_verified, pix_key, avatar, cadastur, city FROM users WHERE id = $1",
+        [Number(guide_id)]
+      );
+      if (guideRes.rows.length === 0) {
+        return res.status(401).json({ error: "Conta de guia não encontrada. Por favor, faça login novamente." });
+      }
+      const guide = guideRes.rows[0];
+
+      const result = await pool.query(
+        `INSERT INTO tours (
+           guide_id, title, description, price, location, address, lat, lng,
+           available_dates, available_times, image_url, category, duration, difficulty,
+           max_group_size, tour_languages, cancellation_policy, accessibility_info, itinerary_details
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         RETURNING *`,
+        [
+          guide.id, title, description || "", Number(price), location, tourAddress, tourLat, tourLng,
+          available_dates || "", available_times || "", defaultImg, category || null,
+          resolvedDuration, resolvedDifficulty, resolvedMaxGroup, tour_languages || null,
+          cancellation_policy || null, accessibility_info || null, serializedItinerary
+        ]
+      );
+
+      const createdTour = result.rows[0];
+
+      const newTour = {
+        ...createdTour,
+        price: parseFloat(createdTour.price),
+        guide_name: guide.name || "",
+        is_verified: guide.is_verified || 0,
+        guide_pix_key: guide.pix_key || null,
+        guide_avatar: guide.avatar || null,
+        guide_cadastur: guide.cadastur || null,
+        guide_city: guide.city || null,
+        rating: 0,
+        review_count: 0,
+      };
+
+      res.status(201).json({ id: createdTour.id, tour: newTour, message: "Passeio cadastrado com sucesso!" });
+    } catch (error: any) {
+      console.error("Erro ao cadastrar passeio:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao cadastrar passeio." });
+    }
+  });
+
+  app.put("/api/tours/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const {
+        guide_id, title, description, price, location, address, lat, lng,
+        available_dates, available_times, image_url, itinerary_details,
+        category, duration, difficulty, max_group_size, tour_languages,
+        cancellation_policy, accessibility_info
+      } = req.body;
+
+      const authHeader = req.headers.authorization || "";
+      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+      const verifiedAdmin = verifyAuthToken(bearerToken);
+      const isAdminRequest = Boolean(verifiedAdmin && verifiedAdmin.role === "admin");
+
+      const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
+      if (tourRes.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado." });
+      }
+      const tour = tourRes.rows[0];
+
+      if (!isAdminRequest && guide_id && Number(tour.guide_id) !== Number(guide_id)) {
+        return res.status(403).json({ error: "Você não tem permissão para editar este passeio." });
+      }
+
+      let nextGuideId = tour.guide_id;
+      if (isAdminRequest && guide_id && Number(guide_id) !== Number(tour.guide_id)) {
+        const gCheck = await pool.query("SELECT id FROM users WHERE id = $1", [Number(guide_id)]);
+        if (gCheck.rows.length > 0) {
+          nextGuideId = gCheck.rows[0].id;
+        }
+      }
+
+      const updatedImg = image_url && image_url.trim() !== "" ? image_url.trim() : tour.image_url;
+      const updatedAddress = address !== undefined ? address : (tour.address || tour.location);
+      const updatedLat = lat !== undefined ? (lat !== null && lat !== "" ? Number(lat) : null) : tour.lat;
+      const updatedLng = lng !== undefined ? (lng !== null && lng !== "" ? Number(lng) : null) : tour.lng;
+      const updatedItinerary = itinerary_details !== undefined
+        ? (itinerary_details ? (typeof itinerary_details === "string" ? itinerary_details : JSON.stringify(itinerary_details)) : null)
+        : tour.itinerary_details;
+
+      let itineraryObj: any = null;
+      if (itinerary_details && typeof itinerary_details === "object") {
+        itineraryObj = itinerary_details;
+      } else if (typeof updatedItinerary === "string") {
+        try { itineraryObj = JSON.parse(updatedItinerary); } catch { itineraryObj = null; }
+      }
+
+      const updatedCategory = category !== undefined ? category : tour.category;
+      const updatedTimes = available_times !== undefined ? available_times : tour.available_times;
+      const updatedDuration = duration !== undefined ? duration : (itineraryObj?.duration || tour.duration);
+      const updatedDifficulty = difficulty !== undefined ? difficulty : (itineraryObj?.difficulty || tour.difficulty);
+      const updatedMaxGroup = max_group_size !== undefined
+        ? (max_group_size !== null && max_group_size !== "" ? Number(max_group_size) : null)
+        : (itineraryObj?.max_group_size ? Number(itineraryObj.max_group_size) : tour.max_group_size);
+      const updatedLanguages = tour_languages !== undefined ? tour_languages : tour.tour_languages;
+      const updatedCancel = cancellation_policy !== undefined ? cancellation_policy : tour.cancellation_policy;
+      const updatedAccess = accessibility_info !== undefined ? accessibility_info : tour.accessibility_info;
+
+      await pool.query(
+        `UPDATE tours 
+         SET guide_id = $1, title = $2, description = $3, price = $4, location = $5, address = $6, lat = $7, lng = $8,
+             available_dates = $9, available_times = $10, image_url = $11, category = $12, duration = $13,
+             difficulty = $14, max_group_size = $15, tour_languages = $16, cancellation_policy = $17,
+             accessibility_info = $18, itinerary_details = $19
+         WHERE id = $20`,
+        [
+          nextGuideId,
+          title || tour.title,
+          description !== undefined ? description : tour.description,
+          price !== undefined ? Number(price) : tour.price,
+          location || tour.location,
+          updatedAddress,
+          updatedLat,
+          updatedLng,
+          available_dates !== undefined ? available_dates : tour.available_dates,
+          updatedTimes,
+          updatedImg,
+          updatedCategory,
+          updatedDuration,
+          updatedDifficulty,
+          updatedMaxGroup,
+          updatedLanguages,
+          updatedCancel,
+          updatedAccess,
+          updatedItinerary,
+          id,
+        ]
+      );
+
+      const updatedRes = await pool.query(
+        `SELECT tours.*, users.name as guide_name, users.is_verified,
+                users.pix_key as guide_pix_key, users.avatar as guide_avatar,
+                users.cadastur as guide_cadastur, users.city as guide_city,
+                COALESCE(ROUND(AVG(reviews.rating)::numeric, 1), 0)::float as rating,
+                COUNT(reviews.id)::int as review_count
+         FROM tours
+         LEFT JOIN users ON tours.guide_id = users.id
+         LEFT JOIN reviews ON tours.id = reviews.tour_id
+         WHERE tours.id = $1
+         GROUP BY tours.id, users.name, users.is_verified, users.pix_key, users.avatar, users.cadastur, users.city`,
+        [id]
+      );
+
+      const updatedTour = updatedRes.rows[0];
+      res.json({
+        success: true,
+        tour: {
+          ...updatedTour,
+          price: parseFloat(updatedTour.price),
+          rating: parseFloat(updatedTour.rating) || 0,
+          review_count: parseInt(updatedTour.review_count, 10) || 0,
+        },
+        message: "Passeio atualizado com sucesso!",
+      });
+    } catch (error: any) {
+      console.error("Erro ao atualizar passeio:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao atualizar passeio." });
+    }
+  });
+
+  app.delete("/api/tours/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { guide_id } = req.query;
+      const authHeader = req.headers.authorization || "";
+      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+      const verifiedAdmin = verifyAuthToken(bearerToken);
+      const isAdminRequest = Boolean(verifiedAdmin && verifiedAdmin.role === "admin");
+
+      const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
+      if (tourRes.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado." });
+      }
+      const tour = tourRes.rows[0];
+
+      if (!isAdminRequest && guide_id && Number(tour.guide_id) !== Number(guide_id)) {
+        return res.status(403).json({ error: "Você não tem permissão para excluir este passeio." });
+      }
+
+      await pool.query("DELETE FROM tours WHERE id = $1", [id]);
+      res.json({ success: true, message: "Passeio removido com sucesso!" });
+    } catch (error: any) {
+      console.error("Erro ao excluir passeio:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao excluir passeio." });
+    }
+  });
+
+  app.post("/api/bookings", async (req, res) => {
+    try {
+      const { tour_id, traveler_id, amount, dependents, tour_date, tour_time, receipt_info } = req.body;
+
+      if (!traveler_id) {
+        return res.status(401).json({ error: "É necessário estar autenticado para realizar uma reserva." });
+      }
+
+      if (!tour_date) {
+        return res.status(400).json({ error: "É obrigatório selecionar uma data para o passeio." });
+      }
+
+      if (!tour_time) {
+        return res.status(400).json({ error: "É obrigatório selecionar um horário para o passeio." });
+      }
+
+      // Validate time range: 07:00 to 17:30
+      const [hourStr, minStr] = tour_time.split(":");
+      const h = parseInt(hourStr, 10);
+      const m = parseInt(minStr || "0", 10);
+      const totalMinutes = h * 60 + m;
+
+      if (isNaN(totalMinutes) || totalMinutes < 7 * 60 || totalMinutes > 17 * 60 + 30) {
+        return res.status(400).json({
+          error: "Horário não permitido. A plataforma permite reservas de passeios exclusivamente das 07:00 às 17:30.",
+        });
+      }
+
+      const travelerRes = await pool.query("SELECT id FROM users WHERE id = $1", [Number(traveler_id)]);
+      if (travelerRes.rows.length === 0) {
+        return res.status(401).json({ error: "Usuário não encontrado. Por favor, entre na sua conta novamente." });
+      }
+
+      const tourRes = await pool.query("SELECT id FROM tours WHERE id = $1", [Number(tour_id)]);
+      if (tourRes.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado." });
+      }
+
+      // Fee logic: 10% first 3 months, then 15%
+      const launchDate = new Date("2024-01-01");
+      const now = new Date();
+      const diffMonths = (now.getFullYear() - launchDate.getFullYear()) * 12 + (now.getMonth() - launchDate.getMonth());
+
+      const feePercent = diffMonths < 3 ? 0.1 : 0.15;
+      const feeAmount = Number(amount) * feePercent;
+      const numDependents = Math.max(0, parseInt(dependents, 10) || 0);
+
+      const result = await pool.query(
+        `INSERT INTO bookings (tour_id, traveler_id, status, amount, fee_amount, dependents, tour_date, tour_time, receipt_info, payment_status)
+         VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, 'pending_verification')
+         RETURNING id`,
+        [tour_id, traveler_id, Number(amount), feeAmount, numDependents, tour_date, tour_time, receipt_info || "Pix informado"]
+      );
+
+      const bookingId = result.rows[0].id;
+
+      res.json({
+        id: bookingId,
+        feePercent: feePercent * 100,
+      });
+    } catch (error) {
+      console.error("Erro ao criar reserva:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao criar reserva." });
+    }
+  });
+
+  app.post("/api/bookings/:id/confirm-payment", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { receipt_info } = req.body;
+      await pool.query(
+        "UPDATE bookings SET receipt_info = $1, payment_status = 'pending_verification' WHERE id = $2",
+        [receipt_info || "Pix informado pelo viajante", id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao confirmar pagamento:", error);
+      res.status(500).json({ error: "Erro interno ao confirmar pagamento" });
+    }
+  });
+
+  app.get("/api/bookings", async (req, res) => {
+    try {
+      const { traveler_id, guide_id } = req.query;
+      let query = `
+        SELECT 
+          bookings.*, 
+          tours.title as tour_title, 
+          tours.location as tour_location,
+          traveler.name as traveler_name, 
+          traveler.email as traveler_email,
+          guide.name as guide_name,
+          guide.id as guide_id,
+          guide.pix_key as guide_pix_key,
+          guide.avatar as guide_avatar
+        FROM bookings
+        JOIN tours ON bookings.tour_id = tours.id
+        JOIN users as traveler ON bookings.traveler_id = traveler.id
+        JOIN users as guide ON tours.guide_id = guide.id
+      `;
+      const params: any[] = [];
+      if (traveler_id) {
+        params.push(Number(traveler_id));
+        query += ` WHERE bookings.traveler_id = $${params.length}`;
+      } else if (guide_id) {
+        params.push(Number(guide_id));
+        query += ` WHERE tours.guide_id = $${params.length}`;
+      }
+      query += ` ORDER BY bookings.created_at DESC`;
+
+      const result = await pool.query(query, params);
+      const bookings = result.rows.map((b) => ({
+        ...b,
+        amount: parseFloat(b.amount),
+        fee_amount: parseFloat(b.fee_amount),
+      }));
+      res.json(bookings);
+    } catch (error) {
+      console.error("Erro ao buscar reservas:", error);
+      res.status(500).json({ error: "Erro ao buscar reservas" });
+    }
+  });
+
+  const fetchJoinedBookingById = async (bookingId: number) => {
+    const res = await pool.query(
+      `SELECT 
+        bookings.*, 
+        tours.title as tour_title, 
+        tours.location as tour_location,
+        traveler.name as traveler_name, 
+        traveler.email as traveler_email,
+        guide.name as guide_name,
+        guide.id as guide_id,
+        guide.pix_key as guide_pix_key,
+        guide.avatar as guide_avatar
+      FROM bookings
+      JOIN tours ON bookings.tour_id = tours.id
+      JOIN users as traveler ON bookings.traveler_id = traveler.id
+      JOIN users as guide ON tours.guide_id = guide.id
+      WHERE bookings.id = $1`,
+      [bookingId]
+    );
+    if (res.rows.length === 0) return null;
+    const b = res.rows[0];
+    return {
+      ...b,
+      amount: parseFloat(b.amount),
+      fee_amount: parseFloat(b.fee_amount),
+    };
+  };
+
+  app.get("/api/admin/bookings", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT 
+          bookings.*, 
+          tours.title as tour_title, 
+          tours.location as tour_location,
+          traveler.name as traveler_name, 
+          traveler.email as traveler_email,
+          guide.name as guide_name,
+          guide.id as guide_id,
+          guide.pix_key as guide_pix_key,
+          guide.avatar as guide_avatar
+        FROM bookings
+        JOIN tours ON bookings.tour_id = tours.id
+        JOIN users as traveler ON bookings.traveler_id = traveler.id
+        JOIN users as guide ON tours.guide_id = guide.id
+        ORDER BY bookings.created_at DESC
+      `);
+      const bookings = result.rows.map((b) => ({
+        ...b,
+        amount: parseFloat(b.amount),
+        fee_amount: parseFloat(b.fee_amount),
+      }));
+      res.json(bookings);
+    } catch (error) {
+      console.error("Erro ao buscar bookings admin:", error);
+      res.status(500).json({ error: "Erro ao buscar reservas" });
+    }
+  });
+
+  app.post("/api/admin/bookings", requireAdmin, async (req, res) => {
+    try {
+      const {
+        tour_id, traveler_id, amount, dependents, tour_date, tour_time,
+        status, payment_status, receipt_info
+      } = req.body || {};
+
+      const tid = Number(tour_id);
+      const uid = Number(traveler_id);
+      const numAmount = Number(amount);
+      if (!Number.isInteger(tid) || tid <= 0 || !Number.isInteger(uid) || uid <= 0 || isNaN(numAmount) || numAmount <= 0) {
+        return res.status(400).json({ error: "Informe passeio, viajante e valor válido." });
+      }
+      if (!tour_date || !tour_time) {
+        return res.status(400).json({ error: "Informe data e horário da reserva." });
+      }
+
+      const tourCheck = await pool.query("SELECT id FROM tours WHERE id = $1", [tid]);
+      if (tourCheck.rows.length === 0) return res.status(404).json({ error: "Passeio não encontrado." });
+      const userCheck = await pool.query("SELECT id FROM users WHERE id = $1", [uid]);
+      if (userCheck.rows.length === 0) return res.status(404).json({ error: "Viajante não encontrado." });
+
+      const allowedStatuses = new Set(["pending", "authorized", "canceled"]);
+      const allowedPayStatuses = new Set(["pending", "pending_verification", "paid", "rejected"]);
+      const safeStatus = allowedStatuses.has(String(status)) ? String(status) : "pending";
+      const safePayStatus = allowedPayStatuses.has(String(payment_status))
+        ? String(payment_status)
+        : (safeStatus === "authorized" ? "paid" : safeStatus === "canceled" ? "rejected" : "pending_verification");
+      const feeAmount = Number((numAmount * 0.15).toFixed(2));
+      const numDeps = Math.max(0, parseInt(String(dependents || "0"), 10) || 0);
+
+      const ins = await pool.query(
+        `INSERT INTO bookings (
+           tour_id, traveler_id, status, amount, fee_amount, dependents, tour_date, tour_time,
+           receipt_info, payment_status, payment_confirmed_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 = 'paid' THEN CURRENT_TIMESTAMP ELSE NULL END)
+         RETURNING id`,
+        [
+          tid, uid, safeStatus, numAmount, feeAmount, numDeps,
+          String(tour_date).trim(), String(tour_time).trim(),
+          receipt_info ? String(receipt_info).trim() : "Registrado pelo Administrador",
+          safePayStatus,
+        ]
+      );
+
+      const booking = await fetchJoinedBookingById(ins.rows[0].id);
+      res.status(201).json({ success: true, booking });
+    } catch (error) {
+      console.error("Erro ao criar reserva no admin:", error);
+      res.status(500).json({ error: "Erro ao cadastrar reserva" });
+    }
+  });
+
+  app.put("/api/admin/bookings/:id", requireAdmin, async (req, res) => {
+    try {
+      const bookingId = Number(req.params.id);
+      if (!Number.isInteger(bookingId) || bookingId <= 0) {
+        return res.status(400).json({ error: "Identificador de reserva inválido." });
+      }
+      const existing = await pool.query("SELECT * FROM bookings WHERE id = $1", [bookingId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      const cur = existing.rows[0];
+      const {
+        tour_id, traveler_id, amount, dependents, tour_date, tour_time,
+        status, payment_status, receipt_info
+      } = req.body || {};
+
+      const nextTourId = tour_id !== undefined ? Number(tour_id) : Number(cur.tour_id);
+      const nextTravelerId = traveler_id !== undefined ? Number(traveler_id) : Number(cur.traveler_id);
+      const nextAmount = amount !== undefined ? Number(amount) : parseFloat(cur.amount);
+      if (isNaN(nextAmount) || nextAmount <= 0) {
+        return res.status(400).json({ error: "Valor da reserva inválido." });
+      }
+      const nextFee = amount !== undefined ? Number((nextAmount * 0.15).toFixed(2)) : parseFloat(cur.fee_amount);
+      const nextDeps = dependents !== undefined ? Math.max(0, parseInt(String(dependents), 10) || 0) : cur.dependents;
+      const nextDate = tour_date !== undefined ? String(tour_date).trim() : cur.tour_date;
+      const nextTime = tour_time !== undefined ? String(tour_time).trim() : cur.tour_time;
+      const allowedStatuses = new Set(["pending", "authorized", "canceled"]);
+      const allowedPayStatuses = new Set(["pending", "pending_verification", "paid", "rejected"]);
+      const nextStatus = status !== undefined && allowedStatuses.has(String(status)) ? String(status) : cur.status;
+      const nextPayStatus = payment_status !== undefined && allowedPayStatuses.has(String(payment_status))
+        ? String(payment_status)
+        : cur.payment_status;
+      const nextReceipt = receipt_info !== undefined ? String(receipt_info).trim() : cur.receipt_info;
+
+      await pool.query(
+        `UPDATE bookings
+         SET tour_id = $1, traveler_id = $2, status = $3, payment_status = $4,
+             amount = $5, fee_amount = $6, dependents = $7, tour_date = $8, tour_time = $9,
+             receipt_info = $10,
+             payment_confirmed_at = CASE WHEN $4 = 'paid' AND payment_confirmed_at IS NULL THEN CURRENT_TIMESTAMP ELSE payment_confirmed_at END
+         WHERE id = $11`,
+        [nextTourId, nextTravelerId, nextStatus, nextPayStatus, nextAmount, nextFee, nextDeps, nextDate, nextTime, nextReceipt, bookingId]
+      );
+
+      const booking = await fetchJoinedBookingById(bookingId);
+      res.json({ success: true, booking });
+    } catch (error) {
+      console.error("Erro ao atualizar reserva no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar reserva" });
+    }
+  });
+
+  app.delete("/api/admin/bookings/:id", requireAdmin, async (req, res) => {
+    try {
+      const bookingId = Number(req.params.id);
+      if (!Number.isInteger(bookingId) || bookingId <= 0) {
+        return res.status(400).json({ error: "Identificador de reserva inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM bookings WHERE id = $1 RETURNING id", [bookingId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir reserva no admin:", error);
+      res.status(500).json({ error: "Erro ao excluir reserva" });
+    }
+  });
+
+  app.post("/api/admin/authorize/:id", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      await pool.query(
+        "UPDATE bookings SET status = 'authorized', payment_status = 'paid', payment_confirmed_at = CURRENT_TIMESTAMP WHERE id = $1",
+        [id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao autorizar reserva:", error);
+      res.status(500).json({ error: "Erro ao autorizar reserva" });
+    }
+  });
+
+  app.post("/api/admin/reject/:id", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      await pool.query(
+        "UPDATE bookings SET status = 'canceled', payment_status = 'rejected' WHERE id = $1",
+        [id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao recusar reserva:", error);
+      res.status(500).json({ error: "Erro ao recusar reserva" });
+    }
+  });
+
+  app.get("/api/guides/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const guideRes = await pool.query(
+        `SELECT id, name, email, role, pix_key, is_verified, verification_status, avatar,
+                bio, city, phone, cadastur, languages, specialties
+         FROM users WHERE id = $1 AND role = 'guide'`,
+        [id]
+      );
+      if (guideRes.rows.length === 0) {
+        return res.status(404).json({ error: "Guide not found" });
+      }
+      const guide = guideRes.rows[0];
+      const toursRes = await pool.query(
+        `SELECT 
+          tours.*,
+          COALESCE(ROUND(AVG(reviews.rating)::numeric, 1), 0)::float as rating,
+          COUNT(reviews.id)::int as review_count
+        FROM tours 
+        LEFT JOIN reviews ON tours.id = reviews.tour_id
+        WHERE tours.guide_id = $1
+        GROUP BY tours.id
+        ORDER BY tours.id DESC`,
+        [id]
+      );
+      const tours = toursRes.rows.map((t) => ({
+        ...t,
+        price: parseFloat(t.price),
+        rating: parseFloat(t.rating) || 0,
+        review_count: parseInt(t.review_count, 10) || 0,
+      }));
+      res.json({ ...guide, tours });
+    } catch (error) {
+      console.error("Erro ao carregar dados do guia:", error);
+      res.status(500).json({ error: "Erro interno no servidor" });
+    }
+  });
+
+  app.get("/api/guides/:id/reviews", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        `SELECT 
+          reviews.*, 
+          tours.title as tour_title,
+          tours.location as tour_location,
+          COALESCE(users.name, reviews.traveler_name, 'Visitante') as traveler_name,
+          COALESCE(users.avatar, reviews.traveler_avatar, '') as traveler_avatar
+        FROM reviews
+        JOIN tours ON reviews.tour_id = tours.id
+        LEFT JOIN users ON reviews.traveler_id = users.id
+        WHERE tours.guide_id = $1
+        ORDER BY reviews.created_at DESC`,
+        [id]
+      );
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar avaliações do guia:", error);
+      res.status(500).json({ error: "Erro ao buscar avaliações do guia" });
+    }
+  });
+
+  app.get("/api/tours/:id/reviews", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        `SELECT 
+          reviews.*, 
+          COALESCE(users.name, reviews.traveler_name, 'Visitante') as traveler_name,
+          COALESCE(users.avatar, reviews.traveler_avatar, '') as traveler_avatar
+        FROM reviews
+        LEFT JOIN users ON reviews.traveler_id = users.id
+        WHERE reviews.tour_id = $1
+        ORDER BY reviews.created_at DESC`,
+        [id]
+      );
+      res.json(result.rows);
+    } catch (error: any) {
+      console.error("Erro ao listar avaliações:", error);
+      res.status(500).json({ error: "Erro ao buscar avaliações" });
+    }
+  });
+
+  app.post("/api/reviews", async (req, res) => {
+    const { tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar } = req.body;
+    if (!tour_id || !rating) {
+      return res.status(400).json({ error: "Passeio e nota são obrigatórios." });
+    }
+
+    try {
+      const tourCheck = await pool.query("SELECT id FROM tours WHERE id = $1", [Number(tour_id)]);
+      if (tourCheck.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado." });
+      }
+
+      let name = traveler_name;
+      let avatar = traveler_avatar || "";
+      let validTravelerId: number | null = null;
+
+      if (traveler_id) {
+        const userRes = await pool.query("SELECT id, name, avatar FROM users WHERE id = $1", [Number(traveler_id)]);
+        if (userRes.rows.length > 0) {
+          const user = userRes.rows[0];
+          validTravelerId = user.id;
+          if (!name) name = user.name;
+          if (!avatar) avatar = user.avatar;
+        }
+      }
+
+      if (!name || name.trim() === "") {
+        name = "Visitante";
+      }
+
+      const result = await pool.query(
+        `INSERT INTO reviews (tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [Number(tour_id), validTravelerId, Number(rating), comment || "", name.trim(), avatar]
+      );
+
+      const statsRes = await pool.query(
+        `SELECT 
+          COALESCE(ROUND(AVG(rating)::numeric, 1), 0)::float as avg_rating,
+          COUNT(id)::int as total_reviews
+         FROM reviews WHERE tour_id = $1`,
+        [tour_id]
+      );
+
+      const stats = statsRes.rows[0];
+
+      res.status(201).json({
+        id: result.rows[0].id,
+        rating: stats ? stats.avg_rating : rating,
+        review_count: stats ? stats.total_reviews : 1,
+        message: "Avaliação publicada com sucesso!",
+      });
+    } catch (error: any) {
+      console.error("Erro ao publicar avaliação:", error);
+      res.status(500).json({ error: "Erro interno no servidor ao publicar avaliação" });
+    }
+  });
+
+  app.post("/api/guide-application", async (req, res) => {
+    const { name, email, city, experience } = req.body;
+
+    console.log("Nova candidatura de guia recebida:", { name, email, city });
+
+    try {
+      await pool.query(
+        "INSERT INTO guide_applications (name, email, city, experience, status) VALUES ($1, $2, $3, $4, 'pending')",
+        [name || "", email || "", city || "", experience || ""]
+      );
+    } catch (dbErr) {
+      console.error("Erro ao salvar candidatura de guia no Neon:", dbErr);
+    }
+
+    const cfg = await getEffectiveSmtpConfig();
+
+    const safeName = escapeHtml(String(name || ""));
+    const safeEmail = escapeHtml(String(email || ""));
+    const safeCity = escapeHtml(String(city || ""));
+    const safeExperience = escapeHtml(String(experience || ""));
+
+    const mailOptions = {
+      from: sanitizeHeader(cfg.from),
+      to: "contato.softdesk@gmail.com",
+      subject: sanitizeHeader(`Nova Candidatura de Guia: ${name || ""}`),
+      text: `
+        Nova candidatura recebida através da plataforma travelSguide:
+        
+        Nome: ${name}
+        E-mail: ${email}
+        Cidade: ${city}
+        Experiência: ${experience}
+        
+        Data: ${new Date().toLocaleString("pt-BR")}
+      `,
+      html: `
+        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
+          <h2 style="color: #2563eb;">Nova Candidatura de Guia</h2>
+          <p>Uma nova pessoa se candidatou para ser guia na plataforma <strong>travelSguide</strong>.</p>
+          <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
+          <p><strong>Nome:</strong> ${safeName}</p>
+          <p><strong>E-mail:</strong> ${safeEmail}</p>
+          <p><strong>Cidade:</strong> ${safeCity}</p>
+          <p><strong>Experiência:</strong></p>
+          <div style="background: #f9f9f9; padding: 15px; border-radius: 5px; font-style: italic;">
+            ${safeExperience}
+          </div>
+          <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
+          <p style="font-size: 12px; color: #999;">Recebido em: ${new Date().toLocaleString("pt-BR")}</p>
+        </div>
+      `,
+    };
+
+    try {
+      if (cfg.is_enabled && cfg.pass) {
+        const transporter = createEmailTransporter(cfg);
+        await transporter.sendMail(mailOptions);
+        console.log("E-mail enviado com sucesso para contato.softdesk@gmail.com");
+      } else {
+        console.warn("Senha SMTP não configurada ou envio desativado. Candidatura salva no banco Neon.");
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao enviar e-mail:", error);
+      res.json({ success: true, warning: "Email delivery failed" });
+    }
+  });
+
+  app.get("/api/admin/guide-applications", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query("SELECT * FROM guide_applications ORDER BY created_at DESC");
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar candidaturas de guia:", error);
+      res.status(500).json({ error: "Erro ao buscar candidaturas" });
+    }
+  });
+
+  app.post("/api/admin/guide-applications", requireAdmin, async (req, res) => {
+    try {
+      const { name, email, city, experience, status } = req.body || {};
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanCity = typeof city === "string" ? city.trim() : "";
+      const cleanExp = typeof experience === "string" ? experience.trim() : "";
+      if (!cleanName || !cleanEmail || !isValidEmail(cleanEmail) || !cleanCity) {
+        return res.status(400).json({ error: "Nome, e-mail válido e cidade são obrigatórios." });
+      }
+      const allowedAppStatuses = new Set(["pending", "approved", "rejected"]);
+      const safeStatus = allowedAppStatuses.has(String(status)) ? String(status) : "pending";
+      const inserted = await pool.query(
+        `INSERT INTO guide_applications (name, email, city, experience, status)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING *`,
+        [cleanName, cleanEmail, cleanCity, cleanExp || "Cadastrado pela administração", safeStatus]
+      );
+      res.status(201).json({ success: true, application: inserted.rows[0] });
+    } catch (error) {
+      console.error("Erro ao cadastrar candidatura de guia:", error);
+      res.status(500).json({ error: "Erro ao cadastrar candidatura" });
+    }
+  });
+
+  app.put("/api/admin/guide-applications/:id", requireAdmin, async (req, res) => {
+    try {
+      const appId = Number(req.params.id);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Identificador de candidatura inválido." });
+      }
+      const existing = await pool.query("SELECT * FROM guide_applications WHERE id = $1", [appId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Candidatura não encontrada" });
+      }
+      const cur = existing.rows[0];
+      const { name, email, city, experience, status } = req.body || {};
+      const nextName = name !== undefined ? String(name).trim() : cur.name;
+      const nextEmail = email !== undefined ? String(email).trim().toLowerCase() : cur.email;
+      const nextCity = city !== undefined ? String(city).trim() : cur.city;
+      const nextExp = experience !== undefined ? String(experience).trim() : cur.experience;
+      const allowedAppStatuses = new Set(["pending", "approved", "rejected"]);
+      const nextStatus = status !== undefined && allowedAppStatuses.has(String(status)) ? String(status) : cur.status;
+      if (!nextName || !isValidEmail(nextEmail) || !nextCity) {
+        return res.status(400).json({ error: "Nome, e-mail válido e cidade são obrigatórios." });
+      }
+      const updated = await pool.query(
+        `UPDATE guide_applications
+         SET name = $1, email = $2, city = $3, experience = $4, status = $5
+         WHERE id = $6
+         RETURNING *`,
+        [nextName, nextEmail, nextCity, nextExp, nextStatus, appId]
+      );
+      res.json({ success: true, application: updated.rows[0] });
+    } catch (error) {
+      console.error("Erro ao atualizar candidatura:", error);
+      res.status(500).json({ error: "Erro ao atualizar candidatura" });
+    }
+  });
+
+  app.delete("/api/admin/guide-applications/:id", requireAdmin, async (req, res) => {
+    try {
+      const appId = Number(req.params.id);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Identificador inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM guide_applications WHERE id = $1 RETURNING id", [appId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Candidatura não encontrada" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir candidatura:", error);
+      res.status(500).json({ error: "Erro ao excluir candidatura" });
+    }
+  });
+
+  app.post("/api/admin/guide-applications/:id/approve", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        "UPDATE guide_applications SET status = 'approved' WHERE id = $1 RETURNING *",
+        [id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Candidatura não encontrada" });
+      }
+      res.json({ success: true, application: result.rows[0] });
+    } catch (error) {
+      console.error("Erro ao aprovar candidatura de guia:", error);
+      res.status(500).json({ error: "Erro ao aprovar candidatura" });
+    }
+  });
+
+  app.post("/api/admin/guide-applications/:id/reject", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        "UPDATE guide_applications SET status = 'rejected' WHERE id = $1 RETURNING *",
+        [id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Candidatura não encontrada" });
+      }
+      res.json({ success: true, application: result.rows[0] });
+    } catch (error) {
+      console.error("Erro ao recusar candidatura de guia:", error);
+      res.status(500).json({ error: "Erro ao recusar candidatura" });
+    }
+  });
+
+  app.get("/api/admin/guides", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT 
+          users.id, users.name, users.email, users.role, users.pix_key, users.is_verified,
+          users.verification_status, users.verification_docs, users.provider, users.avatar,
+          users.bio, users.city, users.phone, users.cadastur, users.languages, users.specialties,
+          users.created_at,
+          COUNT(DISTINCT tours.id)::int as tours_count,
+          COUNT(DISTINCT reviews.id)::int as reviews_count
+        FROM users
+        LEFT JOIN tours ON tours.guide_id = users.id
+        LEFT JOIN reviews ON reviews.tour_id = tours.id
+        WHERE users.role = 'guide'
+        GROUP BY users.id
+        ORDER BY users.id DESC
+      `);
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar guias no admin:", error);
+      res.status(500).json({ error: "Erro ao buscar guias" });
+    }
+  });
+
+  app.post("/api/admin/guides", requireAdmin, async (req, res) => {
+    try {
+      const {
+        name, email, password, pix_key, avatar, bio, city, phone,
+        cadastur, languages, specialties, is_verified
+      } = req.body || {};
+
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPass = typeof password === "string" ? password : "";
+      if (!cleanName || !cleanEmail || !isValidEmail(cleanEmail)) {
+        return res.status(400).json({ error: "Informe nome e e-mail válido para o guia." });
+      }
+      if (cleanPass.length < 4 || cleanPass.length > 128) {
+        return res.status(400).json({ error: "A senha inicial do guia deve ter entre 4 e 128 caracteres." });
+      }
+      const passHash = hashPasscodeScrypt(cleanPass);
+      const verifiedInt = is_verified ? 1 : 0;
+      const verStatus = verifiedInt === 1 ? "verified" : "none";
+
+      const ins = await pool.query(
+        `INSERT INTO users (
+           name, email, password, role, pix_key, avatar, bio, city, phone,
+           cadastur, languages, specialties, is_verified, verification_status
+         )
+         VALUES ($1, $2, $3, 'guide', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING ${SAFE_USER_RETURNING}`,
+        [
+          cleanName, cleanEmail, passHash, pix_key || "", avatar || "", bio || "",
+          city || "", phone || "", cadastur || "", languages || "", specialties || "",
+          verifiedInt, verStatus
+        ]
+      );
+      res.status(201).json({ ...ins.rows[0], tours_count: 0, reviews_count: 0 });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Este e-mail já está cadastrado na plataforma." });
+      }
+      console.error("Erro ao cadastrar guia no admin:", error);
+      res.status(500).json({ error: "Erro ao cadastrar guia" });
+    }
+  });
+
+  app.put("/api/admin/guides/:id", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const {
+        name, pix_key, avatar, bio, city, phone, cadastur, languages, specialties,
+        is_verified, verification_status
+      } = req.body;
+
+      const existing = await pool.query("SELECT * FROM users WHERE id = $1 AND role = 'guide'", [id]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Guia não encontrado" });
+      }
+      const current = existing.rows[0];
+
+      const nextVerified = is_verified !== undefined ? Number(is_verified) : current.is_verified;
+      const nextStatus = verification_status !== undefined
+        ? verification_status
+        : (is_verified !== undefined ? (Number(is_verified) === 1 ? "verified" : "none") : current.verification_status);
+
+      const updated = await pool.query(
+        `UPDATE users 
+         SET name = $1, pix_key = $2, avatar = $3, bio = $4, city = $5, phone = $6,
+             cadastur = $7, languages = $8, specialties = $9, is_verified = $10, verification_status = $11
+         WHERE id = $12
+         RETURNING id, name, email, role, pix_key, is_verified, verification_status, verification_docs,
+                   provider, avatar, bio, city, phone, cadastur, languages, specialties, created_at`,
+        [
+          name !== undefined ? name : current.name,
+          pix_key !== undefined ? pix_key : current.pix_key,
+          avatar !== undefined ? avatar : current.avatar,
+          bio !== undefined ? bio : current.bio,
+          city !== undefined ? city : current.city,
+          phone !== undefined ? phone : current.phone,
+          cadastur !== undefined ? cadastur : current.cadastur,
+          languages !== undefined ? languages : current.languages,
+          specialties !== undefined ? specialties : current.specialties,
+          nextVerified,
+          nextStatus,
+          id,
+        ]
+      );
+      res.json(updated.rows[0]);
+    } catch (error) {
+      console.error("Erro ao atualizar guia no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar dados do guia" });
+    }
+  });
+
+  app.delete("/api/admin/guides/:id", requireAdmin, async (req, res) => {
+    try {
+      const guideId = Number(req.params.id);
+      if (!Number.isInteger(guideId) || guideId <= 0) {
+        return res.status(400).json({ error: "Identificador de guia inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM users WHERE id = $1 AND role = 'guide' RETURNING id", [guideId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Guia não encontrado." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir guia no admin:", error);
+      res.status(500).json({ error: "Erro ao excluir guia" });
+    }
+  });
+
+  app.get("/api/admin/reviews", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT 
+          reviews.*,
+          tours.title as tour_title,
+          tours.location as tour_location,
+          guide.name as guide_name,
+          COALESCE(users.name, reviews.traveler_name, 'Visitante') as traveler_name,
+          COALESCE(users.avatar, reviews.traveler_avatar, '') as traveler_avatar
+        FROM reviews
+        JOIN tours ON reviews.tour_id = tours.id
+        JOIN users as guide ON tours.guide_id = guide.id
+        LEFT JOIN users ON reviews.traveler_id = users.id
+        ORDER BY reviews.created_at DESC
+      `);
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar avaliações no admin:", error);
+      res.status(500).json({ error: "Erro ao buscar avaliações" });
+    }
+  });
+
+  app.post("/api/admin/reviews", requireAdmin, async (req, res) => {
+    try {
+      const { tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar } = req.body || {};
+      const tid = Number(tour_id);
+      const numRating = Number(rating);
+      if (!Number.isInteger(tid) || tid <= 0 || !Number.isInteger(numRating) || numRating < 1 || numRating > 5) {
+        return res.status(400).json({ error: "Informe passeio válido e nota entre 1 e 5." });
+      }
+      const tourCheck = await pool.query("SELECT id FROM tours WHERE id = $1", [tid]);
+      if (tourCheck.rows.length === 0) return res.status(404).json({ error: "Passeio não encontrado." });
+
+      let validTravelerId: number | null = null;
+      let resolvedName = typeof traveler_name === "string" && traveler_name.trim() ? traveler_name.trim() : "Visitante";
+      let resolvedAvatar = typeof traveler_avatar === "string" ? traveler_avatar.trim() : "";
+
+      if (traveler_id) {
+        const uRes = await pool.query("SELECT id, name, avatar FROM users WHERE id = $1", [Number(traveler_id)]);
+        if (uRes.rows.length > 0) {
+          validTravelerId = uRes.rows[0].id;
+          if (!traveler_name) resolvedName = uRes.rows[0].name;
+          if (!resolvedAvatar) resolvedAvatar = uRes.rows[0].avatar || "";
+        }
+      }
+
+      const ins = await pool.query(
+        `INSERT INTO reviews (tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [tid, validTravelerId, numRating, typeof comment === "string" ? comment.trim() : "", resolvedName, resolvedAvatar]
+      );
+      const joined = await pool.query(
+        `SELECT reviews.*, tours.title as tour_title, tours.location as tour_location,
+                guide.name as guide_name,
+                COALESCE(users.name, reviews.traveler_name, 'Visitante') as traveler_name,
+                COALESCE(users.avatar, reviews.traveler_avatar, '') as traveler_avatar
+         FROM reviews
+         JOIN tours ON reviews.tour_id = tours.id
+         JOIN users as guide ON tours.guide_id = guide.id
+         LEFT JOIN users ON reviews.traveler_id = users.id
+         WHERE reviews.id = $1`,
+        [ins.rows[0].id]
+      );
+      res.status(201).json({ success: true, review: joined.rows[0] });
+    } catch (error) {
+      console.error("Erro ao cadastrar avaliação no admin:", error);
+      res.status(500).json({ error: "Erro ao cadastrar avaliação" });
+    }
+  });
+
+  app.put("/api/admin/reviews/:id", requireAdmin, async (req, res) => {
+    try {
+      const revId = Number(req.params.id);
+      if (!Number.isInteger(revId) || revId <= 0) {
+        return res.status(400).json({ error: "Identificador de avaliação inválido." });
+      }
+      const existing = await pool.query("SELECT * FROM reviews WHERE id = $1", [revId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Avaliação não encontrada" });
+      }
+      const cur = existing.rows[0];
+      const { tour_id, rating, comment, traveler_name } = req.body || {};
+      const nextTourId = tour_id !== undefined ? Number(tour_id) : cur.tour_id;
+      const nextRating = rating !== undefined ? Number(rating) : cur.rating;
+      if (!Number.isInteger(nextRating) || nextRating < 1 || nextRating > 5) {
+        return res.status(400).json({ error: "Nota deve ser entre 1 e 5." });
+      }
+      const nextComment = comment !== undefined ? String(comment).trim() : (cur.comment || "");
+      const nextName = traveler_name !== undefined && String(traveler_name).trim()
+        ? String(traveler_name).trim()
+        : cur.traveler_name;
+
+      await pool.query(
+        `UPDATE reviews SET tour_id = $1, rating = $2, comment = $3, traveler_name = $4 WHERE id = $5`,
+        [nextTourId, nextRating, nextComment, nextName, revId]
+      );
+      const joined = await pool.query(
+        `SELECT reviews.*, tours.title as tour_title, tours.location as tour_location,
+                guide.name as guide_name,
+                COALESCE(users.name, reviews.traveler_name, 'Visitante') as traveler_name,
+                COALESCE(users.avatar, reviews.traveler_avatar, '') as traveler_avatar
+         FROM reviews
+         JOIN tours ON reviews.tour_id = tours.id
+         JOIN users as guide ON tours.guide_id = guide.id
+         LEFT JOIN users ON reviews.traveler_id = users.id
+         WHERE reviews.id = $1`,
+        [revId]
+      );
+      res.json({ success: true, review: joined.rows[0] });
+    } catch (error) {
+      console.error("Erro ao atualizar avaliação no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar avaliação" });
+    }
+  });
+
+  app.delete("/api/admin/reviews/:id", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query("DELETE FROM reviews WHERE id = $1 RETURNING id", [id]);
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Avaliação não encontrada" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir avaliação:", error);
+      res.status(500).json({ error: "Erro ao excluir avaliação" });
+    }
+  });
+
+  app.get("/api/admin/email-logs", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT email_logs.*, users.role as user_role
+        FROM email_logs
+        LEFT JOIN users ON email_logs.user_id = users.id
+        ORDER BY email_logs.created_at DESC
+        LIMIT 200
+      `);
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar logs de e-mail:", error);
+      res.status(500).json({ error: "Erro ao buscar histórico de e-mails" });
+    }
+  });
+
+  app.post("/api/admin/email-logs/:id/resend", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const logRes = await pool.query(
+        `SELECT email_logs.*, COALESCE(users.role, 'traveler') as user_role
+         FROM email_logs
+         LEFT JOIN users ON email_logs.user_id = users.id
+         WHERE email_logs.id = $1`,
+        [id]
+      );
+      if (logRes.rows.length === 0) {
+        return res.status(404).json({ error: "Registro de e-mail não encontrado" });
+      }
+      const entry = logRes.rows[0];
+      const email_notification = await sendWelcomeEmail({
+        userId: entry.user_id,
+        name: entry.recipient_name || "Usuário",
+        email: entry.recipient_email,
+        role: entry.user_role,
+      });
+      res.json({ success: true, email_notification });
+    } catch (error) {
+      console.error("Erro ao reenviar e-mail:", error);
+      res.status(500).json({ error: "Erro ao reenviar e-mail" });
+    }
+  });
+
+  app.delete("/api/admin/email-logs/:id", requireAdmin, async (req, res) => {
+    try {
+      const logId = Number(req.params.id);
+      if (!Number.isInteger(logId) || logId <= 0) {
+        return res.status(400).json({ error: "Identificador de log inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM email_logs WHERE id = $1 RETURNING id", [logId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Registro de e-mail não encontrado." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir registro de e-mail:", error);
+      res.status(500).json({ error: "Erro ao excluir registro de e-mail" });
+    }
+  });
+
+  // --- Restricted Admin Access Gate Endpoints ---
+  app.get("/api/admin/access-gate/status", async (req, res) => {
+    try {
+      const state = await getAdminGateState();
+      const gateHeader = typeof req.headers["x-admin-gate-token"] === "string" ? req.headers["x-admin-gate-token"].trim() : "";
+      const unlocked = verifyGateToken(gateHeader);
+      res.json({
+        has_passcode: state.has_passcode,
+        source: state.source,
+        unlocked,
+      });
+    } catch (error) {
+      console.error("Erro ao consultar estado do bloqueio administrativo:", error);
+      res.status(500).json({ error: "Erro ao consultar estado do bloqueio administrativo" });
+    }
+  });
+
+  app.post("/api/admin/access-gate/setup", async (req, res) => {
+    try {
+      const { passcode, confirm_passcode, admin_name, admin_email, admin_password } = req.body || {};
+      const cleanPass = typeof passcode === "string" ? passcode : "";
+      const cleanConfirm = typeof confirm_passcode === "string" ? confirm_passcode : cleanPass;
+
+      if (cleanPass.length < 4 || cleanPass.length > 128) {
+        return res.status(400).json({ error: "A senha de acesso restrito deve ter entre 4 e 128 caracteres." });
+      }
+      if (cleanPass !== cleanConfirm) {
+        return res.status(400).json({ error: "As senhas informadas não coincidem." });
+      }
+
+      const cleanAdminEmail = typeof admin_email === "string" ? admin_email.trim().toLowerCase() : "";
+      const cleanAdminPass = typeof admin_password === "string" ? admin_password : "";
+      const cleanAdminName = typeof admin_name === "string" && admin_name.trim() ? admin_name.trim() : "Administrador";
+
+      if (cleanAdminEmail || cleanAdminPass) {
+        if (!cleanAdminEmail || !isValidEmail(cleanAdminEmail)) {
+          return res.status(400).json({ error: "Informe um e-mail válido para a conta do administrador." });
+        }
+        if (cleanAdminPass.length < 4 || cleanAdminPass.length > 128) {
+          return res.status(400).json({ error: "A senha do administrador deve ter entre 4 e 128 caracteres." });
+        }
+      }
+
+      const state = await getAdminGateState();
+      if (state.has_passcode) {
+        return res.status(403).json({ error: "A senha de acesso restrito já foi configurada." });
+      }
+
+      const hash = hashPasscodeScrypt(cleanPass);
+      const inserted = await pool.query(
+        `INSERT INTO admin_gate_settings (id, passcode_hash, updated_at)
+         VALUES (1, $1, CURRENT_TIMESTAMP)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id`,
+        [hash]
+      );
+
+      if (inserted.rows.length === 0) {
+        return res.status(403).json({ error: "A senha de acesso restrito já foi reivindicada por outro administrador." });
+      }
+
+      let admin_user: Record<string, any> | null = null;
+      let auth_token: string | null = null;
+
+      if (cleanAdminEmail && cleanAdminPass) {
+        const adminPassHash = hashPasscodeScrypt(cleanAdminPass);
+        const existingAdmin = await pool.query(
+          `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+          [cleanAdminEmail]
+        );
+        if (existingAdmin.rows.length > 0) {
+          const updated = await pool.query(
+            `UPDATE users
+             SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+             WHERE id = $3
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [cleanAdminName, adminPassHash, existingAdmin.rows[0].id]
+          );
+          admin_user = updated.rows[0];
+        } else {
+          const created = await pool.query(
+            `INSERT INTO users (name, email, password, role, verification_status)
+             VALUES ($1, $2, $3, 'admin', 'verified')
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [cleanAdminName, cleanAdminEmail, adminPassHash]
+          );
+          admin_user = created.rows[0];
+        }
+        if (admin_user) {
+          auth_token = signAuthToken(admin_user as { id: number; email: string; role: string });
+        }
+      }
+
+      const gate_token = signGateToken();
+      res.status(201).json({
+        unlocked: true,
+        source: "database",
+        gate_token,
+        ...(admin_user && auth_token ? { admin_user, auth_token } : {}),
+      });
+    } catch (error) {
+      console.error("Erro ao configurar senha de acesso restrito:", error);
+      res.status(500).json({ error: "Erro interno ao configurar senha de acesso restrito" });
+    }
+  });
+
+  app.post("/api/admin/claim-account", requireGateToken, async (req, res) => {
+    try {
+      const { name, email, password, confirm_password } = req.body || {};
+      const cleanName = typeof name === "string" && name.trim() ? name.trim() : "Administrador";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPass = typeof password === "string" ? password : "";
+      const cleanConfirm = typeof confirm_password === "string" ? confirm_password : cleanPass;
+
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
+        return res.status(400).json({ error: "Informe um e-mail válido para o administrador." });
+      }
+      if (cleanPass.length < 4 || cleanPass.length > 128) {
+        return res.status(400).json({ error: "A nova senha do administrador deve ter entre 4 e 128 caracteres." });
+      }
+      if (cleanPass !== cleanConfirm) {
+        return res.status(400).json({ error: "As senhas informadas não coincidem." });
+      }
+
+      const passHash = hashPasscodeScrypt(cleanPass);
+      const existing = await pool.query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1", [cleanEmail]);
+      let adminUser: Record<string, any>;
+
+      if (existing.rows.length > 0) {
+        const updated = await pool.query(
+          `UPDATE users
+           SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+           WHERE id = $3
+           RETURNING ${SAFE_USER_RETURNING}`,
+          [cleanName, passHash, existing.rows[0].id]
+        );
+        adminUser = updated.rows[0];
+      } else {
+        const inserted = await pool.query(
+          `INSERT INTO users (name, email, password, role, verification_status)
+           VALUES ($1, $2, $3, 'admin', 'verified')
+           RETURNING ${SAFE_USER_RETURNING}`,
+          [cleanName, cleanEmail, passHash]
+        );
+        adminUser = inserted.rows[0];
+      }
+
+      const auth_token = signAuthToken(adminUser as { id: number; email: string; role: string });
+      res.json({
+        success: true,
+        message: "Credenciais de administrador configuradas com sucesso.",
+        user: adminUser,
+        auth_token,
+      });
+    } catch (error) {
+      console.error("Erro ao configurar conta administrativa:", error);
+      res.status(500).json({ error: "Erro interno ao configurar conta administrativa" });
+    }
+  });
+
+  app.post("/api/admin/access-gate/verify", async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      if (isGateRateLimited(ip)) {
+        return res.status(429).json({ error: "Muitas tentativas incorretas. Aguarde alguns minutos antes de tentar novamente." });
+      }
+
+      const { passcode } = req.body || {};
+      const cleanPass = typeof passcode === "string" ? passcode : "";
+      if (!cleanPass) {
+        return res.status(400).json({ error: "Informe a senha de acesso restrito." });
+      }
+
+      const state = await getAdminGateState();
+      if (!state.has_passcode) {
+        return res.status(400).json({ error: "Nenhuma senha de acesso restrito configurada ainda." });
+      }
+
+      const isValid =
+        state.source === "env"
+          ? compareSecretConstantTime(cleanPass, state.envPasscode)
+          : verifyPasscodeScrypt(cleanPass, state.dbHash);
+
+      if (!isValid) {
+        recordGateFailure(ip);
+        return res.status(401).json({ error: "Senha de acesso restrito incorreta." });
+      }
+
+      gateAttempts.delete(ip);
+      const gate_token = signGateToken();
+      res.json({
+        unlocked: true,
+        source: state.source,
+        gate_token,
+      });
+    } catch (error) {
+      console.error("Erro ao validar senha de acesso restrito:", error);
+      res.status(500).json({ error: "Erro ao validar senha de acesso restrito" });
+    }
+  });
+
+  app.put("/api/admin/access-gate/passcode", requireAdmin, async (req, res) => {
+    try {
+      const { current_passcode, new_passcode } = req.body || {};
+      const cleanNew = typeof new_passcode === "string" ? new_passcode : "";
+      const cleanCurrent = typeof current_passcode === "string" ? current_passcode : "";
+
+      if (cleanNew.length < 4 || cleanNew.length > 128) {
+        return res.status(400).json({ error: "A nova senha deve ter entre 4 e 128 caracteres." });
+      }
+
+      const state = await getAdminGateState();
+      if (state.source === "env") {
+        return res.status(400).json({
+          error: "A senha do acesso restrito está definida pela variável ADMIN_ACCESS_PASSCODE no servidor.",
+        });
+      }
+
+      if (state.source === "database" && !verifyPasscodeScrypt(cleanCurrent, state.dbHash)) {
+        return res.status(401).json({ error: "A senha atual do bloqueio está incorreta." });
+      }
+
+      const nextHash = hashPasscodeScrypt(cleanNew);
+      await pool.query(
+        `INSERT INTO admin_gate_settings (id, passcode_hash, updated_at)
+         VALUES (1, $1, CURRENT_TIMESTAMP)
+         ON CONFLICT (id) DO UPDATE SET passcode_hash = EXCLUDED.passcode_hash, updated_at = CURRENT_TIMESTAMP`,
+        [nextHash]
+      );
+
+      res.json({ success: true, message: "Senha do acesso restrito atualizada com sucesso." });
+    } catch (error) {
+      console.error("Erro ao alterar senha do acesso restrito:", error);
+      res.status(500).json({ error: "Erro ao atualizar senha do acesso restrito" });
+    }
+  });
+
+  // --- Admin SMTP Configuration & Recipient Management (Protected) ---
+  app.get("/api/admin/smtp-settings", requireAdmin, async (req, res) => {
+    try {
+      const cfg = await getEffectiveSmtpConfig();
+      res.json({
+        smtp_host: cfg.host,
+        smtp_port: cfg.port,
+        smtp_secure: cfg.secure,
+        smtp_user: cfg.user,
+        smtp_from: cfg.from,
+        is_enabled: cfg.is_enabled,
+        has_password: Boolean(cfg.pass),
+        password_source: cfg.password_source,
+        updated_at: cfg.updated_at,
+      });
+    } catch (error) {
+      console.error("Erro ao carregar configurações SMTP:", error);
+      res.status(500).json({ error: "Erro ao carregar configurações SMTP" });
+    }
+  });
+
+  app.put("/api/admin/smtp-settings", requireAdmin, async (req, res) => {
+    try {
+      const { smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from, is_enabled, clear_password } = req.body || {};
+
+      const cleanHost = typeof smtp_host === "string" ? smtp_host.trim() : "";
+      const parsedPort = Number(smtp_port);
+      const cleanUser = typeof smtp_user === "string" ? sanitizeHeader(smtp_user) : "";
+      const cleanFrom = typeof smtp_from === "string" ? sanitizeHeader(smtp_from) : "";
+
+      if (!cleanHost || !isValidSmtpHost(cleanHost)) {
+        return res.status(400).json({ error: "Informe um servidor SMTP válido (ex.: smtp.gmail.com)." });
+      }
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        return res.status(400).json({ error: "Informe uma porta SMTP válida entre 1 e 65535." });
+      }
+      if (!cleanUser) {
+        return res.status(400).json({ error: "Informe o usuário/e-mail de autenticação SMTP." });
+      }
+      if (!cleanFrom) {
+        return res.status(400).json({ error: "Informe o remetente padrão (From)." });
+      }
+
+      const existingRes = await pool.query("SELECT smtp_pass FROM smtp_settings WHERE id = 1");
+      const currentDbPass = existingRes.rows[0]?.smtp_pass || "";
+
+      let nextPass = currentDbPass;
+      if (clear_password === true) {
+        nextPass = "";
+      } else if (typeof smtp_pass === "string" && smtp_pass.trim() !== "") {
+        nextPass = smtp_pass;
+      }
+
+      const nextSecure =
+        parsedPort === 465
+          ? 1
+          : parsedPort === 587
+            ? 0
+            : smtp_secure !== undefined
+              ? smtp_secure
+                ? 1
+                : 0
+              : 0;
+      const nextEnabled = is_enabled !== undefined ? (is_enabled ? 1 : 0) : 1;
+
+      await pool.query(
+        `INSERT INTO smtp_settings (id, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from, is_enabled, updated_at)
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+         ON CONFLICT (id) DO UPDATE SET
+           smtp_host = EXCLUDED.smtp_host,
+           smtp_port = EXCLUDED.smtp_port,
+           smtp_secure = EXCLUDED.smtp_secure,
+           smtp_user = EXCLUDED.smtp_user,
+           smtp_pass = EXCLUDED.smtp_pass,
+           smtp_from = EXCLUDED.smtp_from,
+           is_enabled = EXCLUDED.is_enabled,
+           updated_at = CURRENT_TIMESTAMP`,
+        [cleanHost, parsedPort, nextSecure, cleanUser, nextPass, cleanFrom, nextEnabled]
+      );
+
+      const cfg = await getEffectiveSmtpConfig();
+      res.json({
+        success: true,
+        message: "Configurações SMTP atualizadas com sucesso no sistema!",
+        settings: {
+          smtp_host: cfg.host,
+          smtp_port: cfg.port,
+          smtp_secure: cfg.secure,
+          smtp_user: cfg.user,
+          smtp_from: cfg.from,
+          is_enabled: cfg.is_enabled,
+          has_password: Boolean(cfg.pass),
+          password_source: cfg.password_source,
+          updated_at: cfg.updated_at,
+        },
+      });
+    } catch (error) {
+      console.error("Erro ao atualizar configurações SMTP:", error);
+      res.status(500).json({ error: "Erro interno ao salvar configurações SMTP" });
+    }
+  });
+
+  app.post("/api/admin/smtp-settings/test", requireAdmin, async (req, res) => {
+    try {
+      const { test_email, test_name } = req.body || {};
+      const cfg = await getEffectiveSmtpConfig();
+
+      if (!cfg.is_enabled) {
+        return res.status(400).json({ error: "O envio SMTP está pausado. Ative a opção antes de testar." });
+      }
+      if (!cfg.pass) {
+        return res.status(400).json({ error: "Configure e salve a senha SMTP antes de testar a conexão." });
+      }
+
+      const transporter = createEmailTransporter(cfg);
+      await transporter.verify();
+
+      if (typeof test_email === "string" && test_email.trim()) {
+        const cleanTarget = test_email.trim().toLowerCase();
+        if (!isValidEmail(cleanTarget)) {
+          return res.status(400).json({ error: "Informe um e-mail de destino válido para o teste." });
+        }
+        const safeName = escapeHtml(sanitizeHeader(typeof test_name === "string" && test_name.trim() ? test_name : "Administrador"));
+        const safeHost = escapeHtml(cfg.host);
+        const dispatch = await dispatchTrackedEmail({
+          userId: null,
+          recipientEmail: cleanTarget,
+          recipientName: typeof test_name === "string" && test_name.trim() ? test_name.trim() : "Administrador",
+          emailType: "smtp_test",
+          subject: "Teste de Configuração SMTP · travelSguide",
+          textBody: `Conexão SMTP validada com sucesso (${cfg.host}:${cfg.port}) para ${cleanTarget}.`,
+          htmlBody: `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e4e4e7; border-radius: 14px; overflow: hidden;">
+              <div style="background: #0f172a; color: #fff; padding: 20px 24px;">
+                <h2 style="margin: 0; font-size: 18px;">Conexão SMTP Verificada</h2>
+              </div>
+              <div style="padding: 24px; color: #18181b; font-size: 14px; line-height: 1.6;">
+                <p>Olá, <strong>${safeName}</strong>!</p>
+                <p>Este e-mail confirma que as configurações SMTP do painel administrativo da <strong>travelSguide</strong> estão funcionando corretamente.</p>
+                <p style="margin: 12px 0; color: #52525b;"><strong>Servidor:</strong> ${safeHost}:${cfg.port}</p>
+              </div>
+            </div>
+          `,
+        });
+
+        if (!dispatch.sent) {
+          return res.status(502).json({ error: dispatch.error_message || "Conexão verificada, mas falha ao enviar o e-mail de teste.", email_notification: dispatch });
+        }
+        return res.json({
+          success: true,
+          message: `Conexão SMTP verificada e e-mail de teste enviado para ${cleanTarget}!`,
+          email_notification: dispatch,
+        });
+      }
+
+      res.json({
+        success: true,
+        message: `Conexão autenticada com sucesso no servidor ${cfg.host}:${cfg.port}!`,
+      });
+    } catch (error: any) {
+      console.error("Erro ao testar conexão SMTP:", error?.message || error);
+      res.status(400).json({ error: `Falha na conexão SMTP: ${error?.message || "Verifique servidor, porta e senha."}` });
+    }
+  });
+
+  app.get("/api/admin/email-recipients", requireAdmin, async (req, res) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+      let result;
+      if (q) {
+        const pattern = `%${q}%`;
+        result = await pool.query(
+          `SELECT * FROM email_recipients
+           WHERE name ILIKE $1 OR email ILIKE $1 OR COALESCE(notes, '') ILIKE $1 OR recipient_type ILIKE $1
+           ORDER BY created_at DESC, id DESC`,
+          [pattern]
+        );
+      } else {
+        result = await pool.query("SELECT * FROM email_recipients ORDER BY created_at DESC, id DESC");
+      }
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar destinatários de e-mail:", error);
+      res.status(500).json({ error: "Erro ao carregar destinatários cadastrados" });
+    }
+  });
+
+  app.post("/api/admin/email-recipients", requireAdmin, async (req, res) => {
+    try {
+      const { name, email, recipient_type, notes, is_active, send_welcome_email } = req.body || {};
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const safeType = ALLOWED_RECIPIENT_TYPES.has(String(recipient_type)) ? String(recipient_type) : "general";
+      const cleanNotes = typeof notes === "string" ? notes.trim() : "";
+      const activeFlag = is_active === false || is_active === 0 ? 0 : 1;
+
+      if (!cleanName) {
+        return res.status(400).json({ error: "Informe o nome do destinatário." });
+      }
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
+        return res.status(400).json({ error: "Informe um endereço de e-mail válido para o destinatário." });
+      }
+
+      const insertRes = await pool.query(
+        `INSERT INTO email_recipients (name, email, recipient_type, notes, is_active)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING *`,
+        [cleanName, cleanEmail, safeType, cleanNotes, activeFlag]
+      );
+      let recipient = insertRes.rows[0];
+      let email_notification = null;
+
+      if (send_welcome_email) {
+        const mappedRole = safeType === "guide" ? "guide" : safeType === "admin" ? "admin" : "traveler";
+        email_notification = await sendWelcomeEmail({
+          userId: null,
+          name: recipient.name,
+          email: recipient.email,
+          role: mappedRole,
+        });
+        if (email_notification.sent) {
+          const updated = await pool.query(
+            "UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *",
+            [recipient.id]
+          );
+          if (updated.rows[0]) recipient = updated.rows[0];
+        }
+      }
+
+      res.status(201).json({ success: true, recipient, email_notification });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Este e-mail já está cadastrado na lista de destinatários." });
+      }
+      console.error("Erro ao cadastrar destinatário:", error);
+      res.status(500).json({ error: "Erro ao cadastrar destinatário" });
+    }
+  });
+
+  app.put("/api/admin/email-recipients/:id", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const recipientId = Number(id);
+      if (!Number.isInteger(recipientId) || recipientId <= 0) {
+        return res.status(400).json({ error: "Identificador de destinatário inválido." });
+      }
+
+      const existing = await pool.query("SELECT * FROM email_recipients WHERE id = $1", [recipientId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Destinatário não encontrado." });
+      }
+      const current = existing.rows[0];
+      const { name, email, recipient_type, notes, is_active } = req.body || {};
+
+      const nextName = name !== undefined ? String(name).trim() : current.name;
+      const nextEmail = email !== undefined ? String(email).trim().toLowerCase() : current.email;
+      const nextType = recipient_type !== undefined
+        ? (ALLOWED_RECIPIENT_TYPES.has(String(recipient_type)) ? String(recipient_type) : current.recipient_type)
+        : current.recipient_type;
+      const nextNotes = notes !== undefined ? String(notes).trim() : (current.notes || "");
+      const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : current.is_active;
+
+      if (!nextName) {
+        return res.status(400).json({ error: "O nome do destinatário não pode ficar vazio." });
+      }
+      if (!isValidEmail(nextEmail)) {
+        return res.status(400).json({ error: "Informe um e-mail válido." });
+      }
+
+      const updated = await pool.query(
+        `UPDATE email_recipients
+         SET name = $1, email = $2, recipient_type = $3, notes = $4, is_active = $5, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $6
+         RETURNING *`,
+        [nextName, nextEmail, nextType, nextNotes, nextActive, recipientId]
+      );
+
+      res.json({ success: true, recipient: updated.rows[0] });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Já existe outro destinatário cadastrado com este e-mail." });
+      }
+      console.error("Erro ao atualizar destinatário:", error);
+      res.status(500).json({ error: "Erro ao atualizar destinatário" });
+    }
+  });
+
+  app.delete("/api/admin/email-recipients/:id", requireAdmin, async (req, res) => {
+    try {
+      const recipientId = Number(req.params.id);
+      if (!Number.isInteger(recipientId) || recipientId <= 0) {
+        return res.status(400).json({ error: "Identificador inválido." });
+      }
+      const result = await pool.query("DELETE FROM email_recipients WHERE id = $1 RETURNING id", [recipientId]);
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Destinatário não encontrado." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir destinatário:", error);
+      res.status(500).json({ error: "Erro ao excluir destinatário" });
+    }
+  });
+
+  app.post("/api/admin/email-recipients/:id/send", requireAdmin, async (req, res) => {
+    try {
+      const recipientId = Number(req.params.id);
+      if (!Number.isInteger(recipientId) || recipientId <= 0) {
+        return res.status(400).json({ error: "Identificador inválido." });
+      }
+
+      const existing = await pool.query("SELECT * FROM email_recipients WHERE id = $1", [recipientId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Destinatário não encontrado." });
+      }
+      const recipient = existing.rows[0];
+      if (!recipient.is_active) {
+        return res.status(400).json({ error: "Este destinatário está pausado. Ative-o antes de enviar e-mails." });
+      }
+
+      const { mode, subject, message } = req.body || {};
+      let email_notification;
+
+      if (mode === "custom") {
+        const cleanSubject = typeof subject === "string" ? sanitizeHeader(subject) : "";
+        const cleanMessage = typeof message === "string" ? message.trim() : "";
+        if (!cleanSubject || !cleanMessage) {
+          return res.status(400).json({ error: "Assunto e mensagem são obrigatórios para envio personalizado." });
+        }
+        const safeName = escapeHtml(recipient.name);
+        const safeSubjectHtml = escapeHtml(cleanSubject);
+        const safeBodyHtml = escapeHtml(cleanMessage).replace(/\n/g, "<br/>");
+        email_notification = await dispatchTrackedEmail({
+          userId: null,
+          recipientEmail: recipient.email,
+          recipientName: recipient.name,
+          emailType: "admin_manual",
+          subject: cleanSubject,
+          textBody: `Olá, ${recipient.name}!\n\n${cleanMessage}\n\nEquipe travelSguide`,
+          htmlBody: `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+              <div style="background: #2563eb; padding: 24px 28px; color: #fff;">
+                <p style="margin: 0 0 4px; font-size: 12px; opacity: 0.85;">travelSguide</p>
+                <h1 style="margin: 0; font-size: 20px;">${safeSubjectHtml}</h1>
+              </div>
+              <div style="padding: 24px 28px; color: #18181b; font-size: 15px; line-height: 1.6;">
+                <p>Olá, <strong>${safeName}</strong>!</p>
+                <div>${safeBodyHtml}</div>
+                <hr style="border: 0; border-top: 1px solid #e4e4e7; margin: 24px 0;">
+                <p style="margin: 0; font-size: 12px; color: #71717a;">Enviado pela administração da travelSguide.</p>
+              </div>
+            </div>
+          `,
+        });
+      } else {
+        const mappedRole = recipient.recipient_type === "guide" ? "guide" : recipient.recipient_type === "admin" ? "admin" : "traveler";
+        email_notification = await sendWelcomeEmail({
+          userId: null,
+          name: recipient.name,
+          email: recipient.email,
+          role: mappedRole,
+        });
+      }
+
+      if (email_notification.sent) {
+        await pool.query("UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1", [recipientId]);
+      }
+
+      res.json({ success: true, email_notification });
+    } catch (error) {
+      console.error("Erro ao enviar e-mail para destinatário:", error);
+      res.status(500).json({ error: "Erro ao enviar e-mail para destinatário" });
+    }
+  });
+
+  app.post("/api/verify/request", async (req, res) => {
+    try {
+      const { user_id, docs } = req.body;
+      await pool.query(
+        "UPDATE users SET verification_status = 'pending', verification_docs = $1 WHERE id = $2",
+        [docs, user_id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao solicitar verificação:", error);
+      res.status(500).json({ error: "Erro ao solicitar verificação" });
+    }
+  });
+
+  app.get("/api/admin/verifications", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(
+        "SELECT id, name, email, verification_status, verification_docs FROM users WHERE verification_status = 'pending'"
+      );
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao buscar verificações:", error);
+      res.status(500).json({ error: "Erro ao buscar verificações" });
+    }
+  });
+
+  app.post("/api/admin/verify/approve", requireAdmin, async (req, res) => {
+    try {
+      const { user_id } = req.body;
+      await pool.query(
+        "UPDATE users SET is_verified = 1, verification_status = 'verified' WHERE id = $1",
+        [user_id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao aprovar verificação:", error);
+      res.status(500).json({ error: "Erro ao aprovar verificação" });
+    }
+  });
+
+  app.post("/api/admin/verify/reject", requireAdmin, async (req, res) => {
+    try {
+      const { user_id } = req.body;
+      await pool.query(
+        "UPDATE users SET is_verified = 0, verification_status = 'rejected' WHERE id = $1",
+        [user_id]
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao rejeitar verificação:", error);
+      res.status(500).json({ error: "Erro ao rejeitar verificação" });
+    }
+  });
+
+  // --- Photo Upload & Guide Photo Management API (Persisted in Neon PostgreSQL) ---
+  app.post("/api/upload", async (req, res) => {
+    try {
+      const { base64, mimeType } = req.body;
+      if (!base64) {
+        return res.status(400).json({ error: "Dados da imagem não fornecidos" });
+      }
+
+      let cleanBase64 = base64;
+      let ext = "jpg";
+      let resolvedMime = mimeType || "image/jpeg";
+
+      if (base64.includes(";base64,")) {
+        const parts = base64.split(";base64,");
+        cleanBase64 = parts[1];
+        const mime = parts[0].replace("data:", "");
+        if (mime) resolvedMime = mime;
+        if (mime.includes("png")) ext = "png";
+        else if (mime.includes("webp")) ext = "webp";
+        else if (mime.includes("gif")) ext = "gif";
+      } else if (mimeType) {
+        if (mimeType.includes("png")) ext = "png";
+        else if (mimeType.includes("webp")) ext = "webp";
+        else if (mimeType.includes("gif")) ext = "gif";
+      }
+
+      const buffer = Buffer.from(cleanBase64, "base64");
+      const safeName = `tour_photo_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+
+      // Persist image binary in Neon PostgreSQL so it survives restarts & scales across instances
+      await pool.query(
+        `INSERT INTO uploaded_media (filename, mime_type, data, size_bytes)
+         VALUES ($1, $2, $3, $4)`,
+        [safeName, resolvedMime, buffer, buffer.length]
+      );
+
+      // Also cache locally if filesystem is writable
+      try {
+        const filePath = path.join(uploadsDir, safeName);
+        fs.writeFileSync(filePath, buffer);
+      } catch (fsErr) {
+        console.warn("Aviso: cache local de upload não gravado, imagem mantida no banco Neon:", fsErr);
+      }
+
+      const publicUrl = `/uploads/${safeName}`;
+      res.json({ success: true, url: publicUrl, filename: safeName });
+    } catch (error) {
+      console.error("Erro no upload da imagem:", error);
+      res.status(500).json({ error: "Erro ao salvar imagem no servidor" });
+    }
+  });
+
+  app.post("/api/tours/:id/photos", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { photo_url } = req.body;
+      if (!photo_url || !photo_url.trim()) {
+        return res.status(400).json({ error: "URL da foto é obrigatória" });
+      }
+
+      const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
+      if (tourRes.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado" });
+      }
+      const tour = tourRes.rows[0];
+
+      const currentPhotos = tour.image_url ? tour.image_url.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
+      if (!currentPhotos.includes(photo_url.trim())) {
+        currentPhotos.push(photo_url.trim());
+      }
+      const updatedImageUrl = currentPhotos.join(",");
+      await pool.query("UPDATE tours SET image_url = $1 WHERE id = $2", [updatedImageUrl, id]);
+
+      res.json({ success: true, photos: currentPhotos, image_url: updatedImageUrl });
+    } catch (error) {
+      console.error("Erro ao adicionar foto ao passeio:", error);
+      res.status(500).json({ error: "Erro ao adicionar foto" });
+    }
+  });
+
+  app.delete("/api/tours/:id/photos", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { photo_url } = req.body;
+
+      const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
+      if (tourRes.rows.length === 0) {
+        return res.status(404).json({ error: "Passeio não encontrado" });
+      }
+      const tour = tourRes.rows[0];
+
+      let currentPhotos = tour.image_url ? tour.image_url.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
+      currentPhotos = currentPhotos.filter((p: string) => p !== photo_url?.trim());
+
+      const updatedImageUrl = currentPhotos.join(",");
+      await pool.query("UPDATE tours SET image_url = $1 WHERE id = $2", [updatedImageUrl, id]);
+
+      res.json({ success: true, photos: currentPhotos, image_url: updatedImageUrl });
+    } catch (error) {
+      console.error("Erro ao remover foto do passeio:", error);
+      res.status(500).json({ error: "Erro ao remover foto" });
+    }
+  });
+
+  // --- Real-Time Chat API (Tourist <-> Guide) ---
+  const connectedUsers = new Map<number, Set<WebSocket>>();
+
+  function sendWsToUser(userId: number, eventPayload: any) {
+    const clients = connectedUsers.get(Number(userId));
+    if (!clients || clients.size === 0) return;
+    const raw = JSON.stringify(eventPayload);
+    clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(raw);
+      }
+    });
+  }
+
+  function broadcastWsMessage(message: any, clientTempId?: string | number | null) {
+    const eventObj: any = { type: "new_message", payload: message };
+    if (clientTempId !== undefined && clientTempId !== null) {
+      eventObj.clientTempId = clientTempId;
+    }
+    const rId = Number(message.receiver_id);
+    const sId = Number(message.sender_id);
+
+    sendWsToUser(rId, eventObj);
+    if (sId !== rId) {
+      sendWsToUser(sId, eventObj);
+    }
+  }
+
+  app.get("/api/messages", async (req, res) => {
+    try {
+      const { user_id, with_user } = req.query;
+      if (!user_id || !with_user) {
+        return res.status(400).json({ error: "user_id e with_user são obrigatórios" });
+      }
+
+      const uid = Number(user_id);
+      const withUid = Number(with_user);
+      if (!Number.isFinite(uid) || !Number.isFinite(withUid) || uid <= 0 || withUid <= 0) {
+        return res.status(400).json({ error: "Identificadores de usuário inválidos" });
+      }
+
+      // Mark unread messages sent by with_user to user_id as read
+      const marked = await pool.query(
+        `UPDATE messages SET is_read = 1 
+         WHERE receiver_id = $1 AND sender_id = $2 AND is_read = 0
+         RETURNING id`,
+        [uid, withUid]
+      );
+
+      if (marked.rows.length > 0) {
+        sendWsToUser(withUid, {
+          type: "messages_read",
+          reader_id: uid,
+          with_user_id: withUid,
+        });
+      }
+
+      // Unified conversation thread between sender and recipient across tours
+      const messagesRes = await pool.query(
+        `SELECT messages.*, tours.title as tour_title
+         FROM messages
+         LEFT JOIN tours ON messages.tour_id = tours.id
+         WHERE (messages.sender_id = $1 AND messages.receiver_id = $2)
+            OR (messages.sender_id = $2 AND messages.receiver_id = $1)
+         ORDER BY messages.created_at ASC, messages.id ASC`,
+        [uid, withUid]
+      );
+      res.json(messagesRes.rows);
+    } catch (error) {
+      console.error("Erro ao buscar mensagens:", error);
+      res.status(500).json({ error: "Erro ao carregar mensagens" });
+    }
+  });
+
+  app.post("/api/messages/mark-read", async (req, res) => {
+    try {
+      const { user_id, with_user } = req.body;
+      const uid = Number(user_id);
+      const withUid = Number(with_user);
+      if (!Number.isFinite(uid) || !Number.isFinite(withUid)) {
+        return res.status(400).json({ error: "user_id e with_user são obrigatórios" });
+      }
+
+      const marked = await pool.query(
+        `UPDATE messages SET is_read = 1 
+         WHERE receiver_id = $1 AND sender_id = $2 AND is_read = 0
+         RETURNING id`,
+        [uid, withUid]
+      );
+
+      if (marked.rows.length > 0) {
+        sendWsToUser(withUid, {
+          type: "messages_read",
+          reader_id: uid,
+          with_user_id: withUid,
+        });
+      }
+
+      res.json({ success: true, updated: marked.rows.length });
+    } catch (error) {
+      console.error("Erro ao marcar mensagens como lidas:", error);
+      res.status(500).json({ error: "Erro ao marcar mensagens como lidas" });
+    }
+  });
+
+  app.post("/api/messages", async (req, res) => {
+    try {
+      const { tour_id, sender_id, receiver_id, sender_name, sender_role, content, clientTempId } = req.body;
+      const sId = Number(sender_id);
+      const rId = Number(receiver_id);
+
+      if (!Number.isFinite(sId) || !Number.isFinite(rId) || sId <= 0 || rId <= 0 || !content || !content.trim()) {
+        return res.status(400).json({ error: "Dados incompletos para envio de mensagem" });
+      }
+
+      if (sId === rId) {
+        return res.status(400).json({ error: "Não é possível enviar mensagens para si mesmo." });
+      }
+
+      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [
+        [sId, rId],
+      ]);
+      const usersById = new Map<number, any>(usersCheck.rows.map((r: any) => [Number(r.id), r]));
+      if (!usersById.has(sId)) {
+        return res.status(401).json({ error: "Sessão inválida. Por favor, faça login novamente." });
+      }
+      if (!usersById.has(rId)) {
+        return res.status(404).json({ error: "Destinatário não encontrado." });
+      }
+
+      const authoritativeSender = usersById.get(sId);
+      const resolvedSenderName = authoritativeSender?.name || sender_name || "Usuário";
+      const resolvedSenderRole = authoritativeSender?.role || sender_role || "traveler";
+
+      let validTourId: number | null = null;
+      if (tour_id) {
+        const tourCheck = await pool.query("SELECT id FROM tours WHERE id = $1", [Number(tour_id)]);
+        if (tourCheck.rows.length > 0) validTourId = tourCheck.rows[0].id;
+      }
+
+      const result = await pool.query(
+        `INSERT INTO messages (tour_id, sender_id, receiver_id, sender_name, sender_role, content)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [validTourId, sId, rId, resolvedSenderName, resolvedSenderRole, content.trim()]
+      );
+
+      const msgRes = await pool.query(
+        `SELECT messages.*, tours.title as tour_title
+         FROM messages
+         LEFT JOIN tours ON messages.tour_id = tours.id
+         WHERE messages.id = $1`,
+        [result.rows[0].id]
+      );
+
+      const newMessage = msgRes.rows[0];
+
+      // WebSocket broadcast to both sender and recipient
+      broadcastWsMessage(newMessage, clientTempId);
+
+      res.json(newMessage);
+    } catch (error) {
+      console.error("Erro ao enviar mensagem:", error);
+      res.status(500).json({ error: "Erro ao enviar mensagem" });
+    }
+  });
+
+  app.get("/api/conversations", async (req, res) => {
+    try {
+      const { user_id } = req.query;
+      if (!user_id) {
+        return res.status(400).json({ error: "user_id é obrigatório" });
+      }
+      const uid = Number(user_id);
+      if (!Number.isFinite(uid) || uid <= 0) {
+        return res.status(400).json({ error: "user_id inválido" });
+      }
+
+      const rawContacts = await pool.query(
+        `SELECT DISTINCT 
+          CASE WHEN sender_id = $1 THEN receiver_id ELSE sender_id END as other_user_id,
+          MAX(created_at) as last_activity
+        FROM messages
+        WHERE (sender_id = $1 OR receiver_id = $1)
+          AND sender_id <> receiver_id
+        GROUP BY other_user_id
+        ORDER BY last_activity DESC`,
+        [uid]
+      );
+
+      const conversations = await Promise.all(
+        rawContacts.rows.map(async (c: any) => {
+          const otherUserRes = await pool.query(
+            "SELECT id, name, role, email, avatar, is_verified FROM users WHERE id = $1",
+            [c.other_user_id]
+          );
+          if (otherUserRes.rows.length === 0) return null;
+          const otherUser = otherUserRes.rows[0];
+
+          const lastMsgRes = await pool.query(
+            `SELECT messages.*, tours.title as tour_title
+             FROM messages
+             LEFT JOIN tours ON messages.tour_id = tours.id
+             WHERE (sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1)
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1`,
+            [uid, c.other_user_id]
+          );
+
+          const unreadRes = await pool.query(
+            `SELECT COUNT(*) as c FROM messages
+             WHERE receiver_id = $1 AND sender_id = $2 AND is_read = 0`,
+            [uid, c.other_user_id]
+          );
+
+          const lastMsg = lastMsgRes.rows[0] || null;
+
+          return {
+            other_user: otherUser,
+            last_message: lastMsg,
+            unread_count: parseInt(unreadRes.rows[0]?.c || "0", 10),
+            tour_id: lastMsg?.tour_id || null,
+            tour_title: lastMsg?.tour_title || null,
+          };
+        })
+      );
+
+      res.json(conversations.filter(Boolean));
+    } catch (error) {
+      console.error("Erro ao buscar conversas:", error);
+      res.status(500).json({ error: "Erro ao carregar conversas" });
+    }
+  });
+
+  app.get("/api/unread-messages-count", async (req, res) => {
+    try {
+      const { user_id } = req.query;
+      if (!user_id) return res.json({ count: 0 });
+      const unread = await pool.query(
+        "SELECT COUNT(*) as c FROM messages WHERE receiver_id = $1 AND sender_id <> $1 AND is_read = 0",
+        [Number(user_id)]
+      );
+      res.json({ count: parseInt(unread.rows[0]?.c || "0", 10) });
+    } catch (error) {
+      res.json({ count: 0 });
+    }
+  });
+
+  // --- Admin Complete Users CRUD (Travelers, Guides & Admins) ---
+  app.get("/api/admin/users", requireAdmin, async (req, res) => {
+    try {
+      const roleFilter = typeof req.query.role === "string" ? req.query.role.trim().toLowerCase() : "";
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+
+      const params: any[] = [];
+      const whereParts: string[] = [];
+
+      if (roleFilter && ["traveler", "guide", "admin"].includes(roleFilter)) {
+        params.push(roleFilter);
+        whereParts.push(`users.role = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        whereParts.push(`(users.name ILIKE $${params.length} OR users.email ILIKE $${params.length} OR COALESCE(users.city, '') ILIKE $${params.length})`);
+      }
+
+      const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+
+      const result = await pool.query(
+        `SELECT 
+           users.id, users.name, users.email, users.role, users.pix_key, users.is_verified,
+           users.verification_status, users.verification_docs, users.provider, users.avatar,
+           users.bio, users.city, users.phone, users.cadastur, users.languages, users.specialties,
+           users.created_at,
+           COUNT(DISTINCT tours.id)::int as tours_count,
+           COUNT(DISTINCT bookings.id)::int as bookings_count
+         FROM users
+         LEFT JOIN tours ON tours.guide_id = users.id
+         LEFT JOIN bookings ON bookings.traveler_id = users.id
+         ${whereSql}
+         GROUP BY users.id
+         ORDER BY users.id DESC`,
+        params
+      );
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar usuários no admin:", error);
+      res.status(500).json({ error: "Erro ao buscar usuários" });
+    }
+  });
+
+  app.post("/api/admin/users", requireAdmin, async (req, res) => {
+    try {
+      const {
+        name, email, password, role, pix_key, avatar, bio, city, phone,
+        cadastur, languages, specialties, is_verified
+      } = req.body || {};
+
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPass = typeof password === "string" ? password : "";
+      const safeRole = role === "guide" ? "guide" : role === "admin" ? "admin" : "traveler";
+
+      if (!cleanName || !cleanEmail || !isValidEmail(cleanEmail)) {
+        return res.status(400).json({ error: "Informe nome e e-mail válido." });
+      }
+      if (cleanPass.length < 4 || cleanPass.length > 128) {
+        return res.status(400).json({ error: "A senha deve ter entre 4 e 128 caracteres." });
+      }
+
+      const passHash = hashPasscodeScrypt(cleanPass);
+      const verifiedInt = is_verified ? 1 : (safeRole === "admin" ? 1 : 0);
+      const verStatus = verifiedInt === 1 ? "verified" : "none";
+
+      const inserted = await pool.query(
+        `INSERT INTO users (
+           name, email, password, role, pix_key, avatar, bio, city, phone,
+           cadastur, languages, specialties, is_verified, verification_status, provider
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'local')
+         RETURNING ${SAFE_USER_RETURNING}`,
+        [
+          cleanName, cleanEmail, passHash, safeRole,
+          pix_key || "", avatar || "", bio || "", city || "", phone || "",
+          cadastur || "", languages || "", specialties || "",
+          verifiedInt, verStatus
+        ]
+      );
+
+      res.status(201).json({
+        success: true,
+        user: { ...inserted.rows[0], tours_count: 0, bookings_count: 0 },
+      });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Este e-mail já está cadastrado na plataforma." });
+      }
+      console.error("Erro ao criar usuário no admin:", error);
+      res.status(500).json({ error: "Erro ao criar usuário" });
+    }
+  });
+
+  app.put("/api/admin/users/:id", requireAdmin, async (req, res) => {
+    try {
+      const userId = Number(req.params.id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "Identificador de usuário inválido." });
+      }
+
+      const existing = await pool.query("SELECT * FROM users WHERE id = $1", [userId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado." });
+      }
+      const cur = existing.rows[0];
+      const {
+        name, email, password, role, pix_key, avatar, bio, city, phone,
+        cadastur, languages, specialties, is_verified, verification_status
+      } = req.body || {};
+
+      const nextName = name !== undefined ? String(name).trim() : cur.name;
+      const nextEmail = email !== undefined ? String(email).trim().toLowerCase() : cur.email;
+      const nextRole = role !== undefined && ["traveler", "guide", "admin"].includes(String(role)) ? String(role) : cur.role;
+      if (!nextName || !isValidEmail(nextEmail)) {
+        return res.status(400).json({ error: "Informe nome e e-mail válido." });
+      }
+
+      let nextPass = cur.password;
+      if (typeof password === "string" && password.trim() !== "") {
+        if (password.length < 4 || password.length > 128) {
+          return res.status(400).json({ error: "A nova senha deve ter entre 4 e 128 caracteres." });
+        }
+        nextPass = hashPasscodeScrypt(password);
+      }
+
+      const nextVerified = is_verified !== undefined ? (is_verified ? 1 : 0) : cur.is_verified;
+      const nextVerStatus = verification_status !== undefined
+        ? String(verification_status)
+        : (is_verified !== undefined ? (nextVerified === 1 ? "verified" : "none") : cur.verification_status);
+
+      const updated = await pool.query(
+        `UPDATE users
+         SET name = $1, email = $2, password = $3, role = $4, pix_key = $5, avatar = $6,
+             bio = $7, city = $8, phone = $9, cadastur = $10, languages = $11,
+             specialties = $12, is_verified = $13, verification_status = $14
+         WHERE id = $15
+         RETURNING ${SAFE_USER_RETURNING}`,
+        [
+          nextName,
+          nextEmail,
+          nextPass,
+          nextRole,
+          pix_key !== undefined ? pix_key : cur.pix_key,
+          avatar !== undefined ? avatar : cur.avatar,
+          bio !== undefined ? bio : cur.bio,
+          city !== undefined ? city : cur.city,
+          phone !== undefined ? phone : cur.phone,
+          cadastur !== undefined ? cadastur : cur.cadastur,
+          languages !== undefined ? languages : cur.languages,
+          specialties !== undefined ? specialties : cur.specialties,
+          nextVerified,
+          nextVerStatus,
+          userId,
+        ]
+      );
+
+      res.json({ success: true, user: updated.rows[0] });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Outro usuário já utiliza este e-mail." });
+      }
+      console.error("Erro ao atualizar usuário no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar usuário" });
+    }
+  });
+
+  app.delete("/api/admin/users/:id", requireAdmin, async (req, res) => {
+    try {
+      const userId = Number(req.params.id);
+      const adminUser = (req as any).adminUser;
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "Identificador de usuário inválido." });
+      }
+      if (adminUser && Number(adminUser.id) === userId) {
+        return res.status(400).json({ error: "Você não pode excluir a sua própria conta administrativa conectada." });
+      }
+      const deleted = await pool.query("DELETE FROM users WHERE id = $1 RETURNING id", [userId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir usuário no admin:", error);
+      res.status(500).json({ error: "Erro ao excluir usuário" });
+    }
+  });
+
+  // --- Admin Messages & Chat Moderation CRUD ---
+  app.get("/api/admin/messages", requireAdmin, async (req, res) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+      const params: any[] = [];
+      let whereSql = "";
+      if (q) {
+        params.push(`%${q}%`);
+        whereSql = `WHERE messages.content ILIKE $1
+          OR sender.name ILIKE $1 OR receiver.name ILIKE $1
+          OR sender.email ILIKE $1 OR receiver.email ILIKE $1
+          OR COALESCE(tours.title, '') ILIKE $1`;
+      }
+      const result = await pool.query(
+        `SELECT 
+           messages.*,
+           sender.name as sender_current_name,
+           sender.email as sender_email,
+           sender.role as sender_current_role,
+           receiver.name as receiver_name,
+           receiver.email as receiver_email,
+           receiver.role as receiver_role,
+           tours.title as tour_title
+         FROM messages
+         JOIN users as sender ON messages.sender_id = sender.id
+         JOIN users as receiver ON messages.receiver_id = receiver.id
+         LEFT JOIN tours ON messages.tour_id = tours.id
+         ${whereSql}
+         ORDER BY messages.created_at DESC, messages.id DESC
+         LIMIT 300`,
+        params
+      );
+      res.json(result.rows);
+    } catch (error) {
+      console.error("Erro ao listar mensagens no admin:", error);
+      res.status(500).json({ error: "Erro ao buscar mensagens" });
+    }
+  });
+
+  app.post("/api/admin/messages", requireAdmin, async (req, res) => {
+    try {
+      const { sender_id, receiver_id, tour_id, content } = req.body || {};
+      const adminUser = (req as any).adminUser;
+      const sId = sender_id ? Number(sender_id) : Number(adminUser?.id);
+      const rId = Number(receiver_id);
+      const cleanContent = typeof content === "string" ? content.trim() : "";
+
+      if (!Number.isInteger(sId) || sId <= 0 || !Number.isInteger(rId) || rId <= 0 || !cleanContent) {
+        return res.status(400).json({ error: "Remetente, destinatário e conteúdo são obrigatórios." });
+      }
+      if (sId === rId) {
+        return res.status(400).json({ error: "Remetente e destinatário precisam ser usuários diferentes." });
+      }
+
+      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [[sId, rId]]);
+      const usersById = new Map<number, any>(usersCheck.rows.map((u: any) => [Number(u.id), u]));
+      if (!usersById.has(sId) || !usersById.has(rId)) {
+        return res.status(404).json({ error: "Remetente ou destinatário não encontrado." });
+      }
+
+      let validTourId: number | null = null;
+      if (tour_id) {
+        const tRes = await pool.query("SELECT id FROM tours WHERE id = $1", [Number(tour_id)]);
+        if (tRes.rows.length > 0) validTourId = tRes.rows[0].id;
+      }
+
+      const sUser = usersById.get(sId);
+      const ins = await pool.query(
+        `INSERT INTO messages (tour_id, sender_id, receiver_id, sender_name, sender_role, content)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [validTourId, sId, rId, sUser.name, sUser.role, cleanContent]
+      );
+
+      const joined = await pool.query(
+        `SELECT 
+           messages.*,
+           sender.name as sender_current_name,
+           sender.email as sender_email,
+           sender.role as sender_current_role,
+           receiver.name as receiver_name,
+           receiver.email as receiver_email,
+           receiver.role as receiver_role,
+           tours.title as tour_title
+         FROM messages
+         JOIN users as sender ON messages.sender_id = sender.id
+         JOIN users as receiver ON messages.receiver_id = receiver.id
+         LEFT JOIN tours ON messages.tour_id = tours.id
+         WHERE messages.id = $1`,
+        [ins.rows[0].id]
+      );
+      const newMessage = joined.rows[0];
+      broadcastWsMessage(newMessage);
+      res.status(201).json({ success: true, message: newMessage });
+    } catch (error) {
+      console.error("Erro ao enviar mensagem pelo admin:", error);
+      res.status(500).json({ error: "Erro ao enviar mensagem" });
+    }
+  });
+
+  app.put("/api/admin/messages/:id", requireAdmin, async (req, res) => {
+    try {
+      const msgId = Number(req.params.id);
+      if (!Number.isInteger(msgId) || msgId <= 0) {
+        return res.status(400).json({ error: "Identificador de mensagem inválido." });
+      }
+      const existing = await pool.query("SELECT * FROM messages WHERE id = $1", [msgId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Mensagem não encontrada." });
+      }
+      const cur = existing.rows[0];
+      const { content, is_read } = req.body || {};
+      const nextContent = content !== undefined ? String(content).trim() : cur.content;
+      if (!nextContent) {
+        return res.status(400).json({ error: "O conteúdo da mensagem não pode ficar vazio." });
+      }
+      const nextRead = is_read !== undefined ? (is_read ? 1 : 0) : cur.is_read;
+
+      await pool.query("UPDATE messages SET content = $1, is_read = $2 WHERE id = $3", [nextContent, nextRead, msgId]);
+
+      const joined = await pool.query(
+        `SELECT 
+           messages.*,
+           sender.name as sender_current_name,
+           sender.email as sender_email,
+           sender.role as sender_current_role,
+           receiver.name as receiver_name,
+           receiver.email as receiver_email,
+           receiver.role as receiver_role,
+           tours.title as tour_title
+         FROM messages
+         JOIN users as sender ON messages.sender_id = sender.id
+         JOIN users as receiver ON messages.receiver_id = receiver.id
+         LEFT JOIN tours ON messages.tour_id = tours.id
+         WHERE messages.id = $1`,
+        [msgId]
+      );
+      res.json({ success: true, message: joined.rows[0] });
+    } catch (error) {
+      console.error("Erro ao atualizar mensagem no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar mensagem" });
+    }
+  });
+
+  app.delete("/api/admin/messages/:id", requireAdmin, async (req, res) => {
+    try {
+      const msgId = Number(req.params.id);
+      if (!Number.isInteger(msgId) || msgId <= 0) {
+        return res.status(400).json({ error: "Identificador inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM messages WHERE id = $1 RETURNING id", [msgId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Mensagem não encontrada." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir mensagem:", error);
+      res.status(500).json({ error: "Erro ao excluir mensagem" });
+    }
+  });
+
+  app.delete("/api/admin/conversations", requireAdmin, async (req, res) => {
+    try {
+      const uA = Number(req.query.user_a ?? req.body?.user_a);
+      const uB = Number(req.query.user_b ?? req.body?.user_b);
+      if (!Number.isInteger(uA) || uA <= 0 || !Number.isInteger(uB) || uB <= 0) {
+        return res.status(400).json({ error: "Informe os dois usuários da conversa." });
+      }
+      const deleted = await pool.query(
+        `DELETE FROM messages
+         WHERE (sender_id = $1 AND receiver_id = $2)
+            OR (sender_id = $2 AND receiver_id = $1)
+         RETURNING id`,
+        [uA, uB]
+      );
+      res.json({ success: true, deleted_count: deleted.rows.length });
+    } catch (error) {
+      console.error("Erro ao excluir conversa:", error);
+      res.status(500).json({ error: "Erro ao excluir conversa" });
+    }
+  });
+
+  // --- Admin Uploaded Media CRUD ---
+  app.get("/api/admin/media", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT id, filename, mime_type, size_bytes, created_at
+         FROM uploaded_media
+         ORDER BY created_at DESC, id DESC`
+      );
+      res.json(
+        result.rows.map((m: any) => ({
+          ...m,
+          url: `/uploads/${m.filename}`,
+        }))
+      );
+    } catch (error) {
+      console.error("Erro ao listar mídias no admin:", error);
+      res.status(500).json({ error: "Erro ao buscar mídias enviadas" });
+    }
+  });
+
+  app.post("/api/admin/media", requireAdmin, async (req, res) => {
+    try {
+      const { base64, filename, mimeType } = req.body || {};
+      if (!base64 || typeof base64 !== "string") {
+        return res.status(400).json({ error: "Dados da imagem não fornecidos" });
+      }
+
+      let cleanBase64 = base64;
+      let ext = "jpg";
+      let resolvedMime = typeof mimeType === "string" && mimeType ? mimeType : "image/jpeg";
+
+      if (base64.includes(";base64,")) {
+        const parts = base64.split(";base64,");
+        cleanBase64 = parts[1];
+        const mime = parts[0].replace("data:", "");
+        if (mime) resolvedMime = mime;
+        if (mime.includes("png")) ext = "png";
+        else if (mime.includes("webp")) ext = "webp";
+        else if (mime.includes("gif")) ext = "gif";
+      } else if (resolvedMime.includes("png")) ext = "png";
+      else if (resolvedMime.includes("webp")) ext = "webp";
+      else if (resolvedMime.includes("gif")) ext = "gif";
+
+      const rawCustom = typeof filename === "string" ? filename.trim() : "";
+      const sanitizedBase = rawCustom
+        .replace(/[^a-zA-Z0-9._-]/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 80);
+      const safeName = sanitizedBase
+        ? (/\.(png|jpe?g|webp|gif)$/i.test(sanitizedBase) ? sanitizedBase : `${sanitizedBase}.${ext}`)
+        : `admin_media_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+
+      const buffer = Buffer.from(cleanBase64, "base64");
+      const finalName = await (async () => {
+        const dup = await pool.query("SELECT id FROM uploaded_media WHERE filename = $1", [safeName]);
+        if (dup.rows.length > 0) {
+          return `${Date.now()}_${safeName}`;
+        }
+        return safeName;
+      })();
+
+      const ins = await pool.query(
+        `INSERT INTO uploaded_media (filename, mime_type, data, size_bytes)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, filename, mime_type, size_bytes, created_at`,
+        [finalName, resolvedMime, buffer, buffer.length]
+      );
+
+      try {
+        fs.writeFileSync(path.join(uploadsDir, finalName), buffer);
+      } catch {
+        // Cache em disco opcional
+      }
+
+      const item = ins.rows[0];
+      res.status(201).json({ success: true, media: { ...item, url: `/uploads/${item.filename}` } });
+    } catch (error) {
+      console.error("Erro ao cadastrar mídia no admin:", error);
+      res.status(500).json({ error: "Erro ao salvar mídia" });
+    }
+  });
+
+  app.put("/api/admin/media/:id", requireAdmin, async (req, res) => {
+    try {
+      const mediaId = Number(req.params.id);
+      if (!Number.isInteger(mediaId) || mediaId <= 0) {
+        return res.status(400).json({ error: "Identificador de mídia inválido." });
+      }
+      const existing = await pool.query(
+        "SELECT id, filename, mime_type, size_bytes, created_at FROM uploaded_media WHERE id = $1",
+        [mediaId]
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Mídia não encontrada." });
+      }
+      const cur = existing.rows[0];
+      const rawName = typeof req.body?.filename === "string" ? req.body.filename.trim() : "";
+      const sanitized = rawName.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^_+|_+$/g, "").slice(0, 100);
+      if (!sanitized) {
+        return res.status(400).json({ error: "Informe um nome de arquivo válido." });
+      }
+      const curExt = path.extname(cur.filename) || ".jpg";
+      const finalName = path.extname(sanitized) ? sanitized : `${sanitized}${curExt}`;
+
+      const updated = await pool.query(
+        `UPDATE uploaded_media SET filename = $1 WHERE id = $2
+         RETURNING id, filename, mime_type, size_bytes, created_at`,
+        [finalName, mediaId]
+      );
+
+      try {
+        const oldPath = path.join(uploadsDir, cur.filename);
+        const newPath = path.join(uploadsDir, finalName);
+        if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
+          fs.renameSync(oldPath, newPath);
+        }
+      } catch {
+        // Ignora erro de cache local
+      }
+
+      const item = updated.rows[0];
+      res.json({ success: true, media: { ...item, url: `/uploads/${item.filename}` } });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Já existe um arquivo com este nome." });
+      }
+      console.error("Erro ao renomear mídia:", error);
+      res.status(500).json({ error: "Erro ao atualizar mídia" });
+    }
+  });
+
+  app.delete("/api/admin/media/:id", requireAdmin, async (req, res) => {
+    try {
+      const mediaId = Number(req.params.id);
+      if (!Number.isInteger(mediaId) || mediaId <= 0) {
+        return res.status(400).json({ error: "Identificador de mídia inválido." });
+      }
+      const deleted = await pool.query("DELETE FROM uploaded_media WHERE id = $1 RETURNING filename", [mediaId]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Mídia não encontrada." });
+      }
+      try {
+        const localPath = path.join(uploadsDir, deleted.rows[0].filename);
+        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+      } catch {
+        // Ignora remoção do cache local
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir mídia:", error);
+      res.status(500).json({ error: "Erro ao excluir mídia" });
+    }
+  });
+
+  // --- Institutional Pages / CMS (Public Read + Admin Full CRUD) ---
+  const parsePageRow = (row: any) => {
+    let parsedContent: any = {};
+    try {
+      parsedContent = row.content_json ? JSON.parse(row.content_json) : {};
+    } catch {
+      parsedContent = {};
+    }
+    return {
+      ...row,
+      content: parsedContent,
+    };
+  };
+
+  app.get("/api/pages", async (req, res) => {
+    try {
+      const result = await pool.query(
+        "SELECT * FROM site_pages WHERE is_published = 1 ORDER BY id ASC"
+      );
+      res.json(result.rows.map(parsePageRow));
+    } catch (error) {
+      console.error("Erro ao listar páginas públicas:", error);
+      res.status(500).json({ error: "Erro ao carregar páginas públicas" });
+    }
+  });
+
+  app.get("/api/pages/:slug", async (req, res) => {
+    try {
+      const cleanSlug = String(req.params.slug || "").trim().toLowerCase();
+      const result = await pool.query(
+        "SELECT * FROM site_pages WHERE slug = $1 AND is_published = 1 LIMIT 1",
+        [cleanSlug]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Página não encontrada." });
+      }
+      res.json(parsePageRow(result.rows[0]));
+    } catch (error) {
+      console.error("Erro ao buscar página pública:", error);
+      res.status(500).json({ error: "Erro ao carregar página" });
+    }
+  });
+
+  app.get("/api/admin/pages", requireAdmin, async (req, res) => {
+    try {
+      const result = await pool.query("SELECT * FROM site_pages ORDER BY id ASC");
+      res.json(result.rows.map(parsePageRow));
+    } catch (error) {
+      console.error("Erro ao listar páginas no admin:", error);
+      res.status(500).json({ error: "Erro ao listar páginas" });
+    }
+  });
+
+  app.post("/api/admin/pages", requireAdmin, async (req, res) => {
+    try {
+      const { slug, title, subtitle, hero_image_url, content, content_json, is_published } = req.body || {};
+      const cleanSlug = typeof slug === "string"
+        ? slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "")
+        : "";
+      const cleanTitle = typeof title === "string" ? title.trim() : "";
+      if (!cleanSlug || !cleanTitle) {
+        return res.status(400).json({ error: "Slug e título são obrigatórios." });
+      }
+      const serializedContent = content !== undefined
+        ? JSON.stringify(content)
+        : (typeof content_json === "string" ? content_json : "{}");
+      const pubFlag = is_published === false || is_published === 0 ? 0 : 1;
+
+      const ins = await pool.query(
+        `INSERT INTO site_pages (slug, title, subtitle, hero_image_url, content_json, is_published)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [cleanSlug, cleanTitle, subtitle ? String(subtitle).trim() : "", hero_image_url ? String(hero_image_url).trim() : "", serializedContent, pubFlag]
+      );
+      res.status(201).json({ success: true, page: parsePageRow(ins.rows[0]) });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(400).json({ error: "Já existe uma página cadastrada com este slug." });
+      }
+      console.error("Erro ao criar página no admin:", error);
+      res.status(500).json({ error: "Erro ao criar página" });
+    }
+  });
+
+  app.put("/api/admin/pages/:slug", requireAdmin, async (req, res) => {
+    try {
+      const cleanSlug = String(req.params.slug || "").trim().toLowerCase();
+      const existing = await pool.query("SELECT * FROM site_pages WHERE slug = $1", [cleanSlug]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Página não encontrada." });
+      }
+      const cur = existing.rows[0];
+      const { title, subtitle, hero_image_url, content, content_json, is_published } = req.body || {};
+      const nextTitle = title !== undefined ? String(title).trim() : cur.title;
+      if (!nextTitle) {
+        return res.status(400).json({ error: "O título da página não pode ficar vazio." });
+      }
+      const nextSubtitle = subtitle !== undefined ? String(subtitle).trim() : (cur.subtitle || "");
+      const nextHero = hero_image_url !== undefined ? String(hero_image_url).trim() : (cur.hero_image_url || "");
+      const nextContentJson = content !== undefined
+        ? JSON.stringify(content)
+        : (content_json !== undefined ? String(content_json) : cur.content_json);
+      const nextPub = is_published !== undefined ? (is_published ? 1 : 0) : cur.is_published;
+
+      const updated = await pool.query(
+        `UPDATE site_pages
+         SET title = $1, subtitle = $2, hero_image_url = $3, content_json = $4, is_published = $5, updated_at = CURRENT_TIMESTAMP
+         WHERE slug = $6
+         RETURNING *`,
+        [nextTitle, nextSubtitle, nextHero, nextContentJson, nextPub, cleanSlug]
+      );
+      res.json({ success: true, page: parsePageRow(updated.rows[0]) });
+    } catch (error) {
+      console.error("Erro ao atualizar página no admin:", error);
+      res.status(500).json({ error: "Erro ao atualizar página" });
+    }
+  });
+
+  app.delete("/api/admin/pages/:slug", requireAdmin, async (req, res) => {
+    try {
+      const cleanSlug = String(req.params.slug || "").trim().toLowerCase();
+      const coreSlugs = new Set(["home", "about", "help", "terms", "privacy"]);
+      if (coreSlugs.has(cleanSlug)) {
+        return res.status(400).json({
+          error: "Páginas principais do sistema não podem ser excluídas, apenas editadas ou despublicadas.",
+        });
+      }
+      const deleted = await pool.query("DELETE FROM site_pages WHERE slug = $1 RETURNING id", [cleanSlug]);
+      if (deleted.rows.length === 0) {
+        return res.status(404).json({ error: "Página não encontrada." });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Erro ao excluir página:", error);
+      res.status(500).json({ error: "Erro ao excluir página" });
+    }
+  });
+
+  // Vite middleware for development
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(path.join(__dirname, "dist")));
+    app.get("*", (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        return res.status(404).json({ error: "Endpoint não encontrado" });
+      }
+      res.sendFile(path.join(__dirname, "dist", "index.html"));
+    });
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: "/ws/chat" });
+
+  wss.on("connection", (ws, req) => {
+    let currentUserId: number | null = null;
+
+    const registerUserSocket = (uid: number) => {
+      if (!Number.isFinite(uid) || uid <= 0) return;
+      if (currentUserId && currentUserId !== uid && connectedUsers.has(currentUserId)) {
+        connectedUsers.get(currentUserId)!.delete(ws);
+      }
+      currentUserId = uid;
+      if (!connectedUsers.has(currentUserId)) {
+        connectedUsers.set(currentUserId, new Set());
+      }
+      connectedUsers.get(currentUserId)!.add(ws);
+    };
+
+    try {
+      const reqUrl = new URL(req.url || "/ws/chat", "http://localhost");
+      const queryUid = Number(reqUrl.searchParams.get("userId"));
+      if (Number.isFinite(queryUid) && queryUid > 0) {
+        registerUserSocket(queryUid);
+      }
+    } catch {
+      // Ignore malformed URL query
+    }
+
+    ws.on("message", async (data) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "ping") {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "pong" }));
+          }
+          return;
+        }
+
+        if (msg.type === "auth") {
+          const uid = Number(msg.userId);
+          if (Number.isFinite(uid) && uid > 0) {
+            registerUserSocket(uid);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "auth_ok", userId: uid }));
+            }
+          }
+        } else if (msg.type === "mark_read") {
+          const uid = Number(msg.userId || currentUserId);
+          const withUid = Number(msg.withUserId);
+          if (Number.isFinite(uid) && Number.isFinite(withUid) && uid > 0 && withUid > 0) {
+            const marked = await pool.query(
+              `UPDATE messages SET is_read = 1 
+               WHERE receiver_id = $1 AND sender_id = $2 AND is_read = 0
+               RETURNING id`,
+              [uid, withUid]
+            );
+            if (marked.rows.length > 0) {
+              sendWsToUser(withUid, {
+                type: "messages_read",
+                reader_id: uid,
+                with_user_id: withUid,
+              });
+            }
+          }
+        } else if (msg.type === "chat_message") {
+          const payload = msg.payload || {};
+          const { tour_id, sender_id, receiver_id, sender_name, sender_role, content, clientTempId } = payload;
+          const sId = Number(sender_id || currentUserId);
+          const rId = Number(receiver_id);
+
+          if (!Number.isFinite(sId) || !Number.isFinite(rId) || sId <= 0 || rId <= 0 || !content?.trim()) {
+            ws.send(JSON.stringify({ type: "chat_error", error: "Dados incompletos para envio.", clientTempId }));
+            return;
+          }
+
+          if (sId === rId) {
+            ws.send(JSON.stringify({ type: "chat_error", error: "Não é possível enviar mensagens para si mesmo.", clientTempId }));
+            return;
+          }
+
+          registerUserSocket(sId);
+
+          const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [
+            [sId, rId],
+          ]);
+          const usersById = new Map<number, any>(usersCheck.rows.map((r: any) => [Number(r.id), r]));
+          if (!usersById.has(sId) || !usersById.has(rId)) {
+            ws.send(JSON.stringify({ type: "chat_error", error: "Remetente ou destinatário não encontrado.", clientTempId }));
+            return;
+          }
+
+          const authSender = usersById.get(sId);
+          const resolvedName = authSender?.name || sender_name || "Usuário";
+          const resolvedRole = authSender?.role || sender_role || "traveler";
+
+          let validTourId: number | null = null;
+          if (tour_id) {
+            const tourCheck = await pool.query("SELECT id FROM tours WHERE id = $1", [Number(tour_id)]);
+            if (tourCheck.rows.length > 0) validTourId = tourCheck.rows[0].id;
+          }
+
+          const resInsert = await pool.query(
+            `INSERT INTO messages (tour_id, sender_id, receiver_id, sender_name, sender_role, content)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             RETURNING id`,
+            [validTourId, sId, rId, resolvedName, resolvedRole, content.trim()]
+          );
+
+          const insertedRes = await pool.query(
+            `SELECT messages.*, tours.title as tour_title
+             FROM messages
+             LEFT JOIN tours ON messages.tour_id = tours.id
+             WHERE messages.id = $1`,
+            [resInsert.rows[0].id]
+          );
+
+          const inserted = insertedRes.rows[0];
+          if (inserted) {
+            broadcastWsMessage(inserted, clientTempId);
+          }
+        }
+      } catch (err) {
+        console.error("WS message error:", err);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "chat_error", error: "Erro ao processar mensagem no servidor." }));
+        }
+      }
+    });
+
+    ws.on("close", () => {
+      if (currentUserId && connectedUsers.has(currentUserId)) {
+        connectedUsers.get(currentUserId)!.delete(ws);
+        if (connectedUsers.get(currentUserId)!.size === 0) {
+          connectedUsers.delete(currentUserId);
+        }
+      }
+    });
+  });
+
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Erro fatal ao iniciar servidor:", err);
+  process.exit(1);
+});

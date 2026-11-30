@@ -1,0 +1,6 @@
+{
+  "name": "travelSguide",
+  "description": "Plataforma que conecta guias turísticos a viajantes em diversos destinos com pagamentos seguros via Pix e experiências autênticas com fotos reais.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
