@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { getExpressApp } from "../server";
+import { getExpressApp } from "./_server.mjs";
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   const app = await getExpressApp();

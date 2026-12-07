@@ -12,6 +12,7 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const projectRoot = path.basename(__dirname) === "api" ? path.resolve(__dirname, "..") : __dirname;
 const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 const connectionString = (process.env.DATABASE_URL || "").trim();
@@ -485,13 +486,15 @@ async function initDatabase(retries = 3) {
 }
 
 async function createApp() {
-  // Initialize Neon PostgreSQL database schema, tables, indexes and seed data once per cold start
-  await ensureDatabaseInitialized();
+  // Warm up Neon PostgreSQL schema/seed without blocking HTTP server port binding (Cloud Run startup probe)
+  void ensureDatabaseInitialized().catch((err) => {
+    console.error("Aviso: falha na inicialização inicial do banco Neon:", err);
+  });
 
   const app = express();
 
   // Static uploads directory & Network DB media serving (read-only safe on Vercel)
-  const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(__dirname, "uploads");
+  const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(projectRoot, "uploads");
   try {
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
@@ -499,6 +502,19 @@ async function createApp() {
   } catch (fsErr) {
     console.warn("Aviso: diretório local de uploads indisponível (usando banco Neon):", fsErr);
   }
+
+  app.use(["/api", "/uploads"], async (req, res, next) => {
+    if (req.path === "/health" && req.baseUrl === "/api") {
+      return next();
+    }
+    try {
+      await ensureDatabaseInitialized();
+      next();
+    } catch (err) {
+      console.error("Falha ao aguardar inicialização do banco Neon:", err);
+      res.status(500).json({ error: "Banco de dados indisponível no momento." });
+    }
+  });
 
   // Serve persisted media directly from Neon PostgreSQL across the network
   app.get("/uploads/:filename", async (req, res, next) => {
@@ -980,7 +996,7 @@ async function createApp() {
     const merged: Record<string, string> = {};
     for (const relPath of ["python_backend/.env", ".env"]) {
       try {
-        const fullPath = path.join(__dirname, relPath);
+        const fullPath = path.join(projectRoot, relPath);
         if (fs.existsSync(fullPath)) {
           const parsed = dotenv.parse(fs.readFileSync(fullPath, "utf8"));
           for (const [k, v] of Object.entries(parsed)) {
@@ -4594,12 +4610,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, "dist")));
+    app.use(express.static(path.join(projectRoot, "dist")));
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         return res.status(404).json({ error: "Endpoint não encontrado" });
       }
-      res.sendFile(path.join(__dirname, "dist", "index.html"));
+      res.sendFile(path.join(projectRoot, "dist", "index.html"));
     });
   }
 
