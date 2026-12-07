@@ -8,19 +8,21 @@ import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
 import pg from "pg";
 import dotenv from "dotenv";
-dotenv.config();
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var projectRoot = path.basename(__dirname) === "api" ? path.resolve(__dirname, "..") : __dirname;
 var isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+dotenv.config({ path: path.join(projectRoot, ".env") });
+dotenv.config();
 var connectionString = (process.env.DATABASE_URL || "").trim();
-if (!connectionString) {
-  throw new Error(
-    "Vari\xE1vel de ambiente DATABASE_URL n\xE3o definida. Configure a string de conex\xE3o Neon PostgreSQL nas vari\xE1veis do servidor ou no arquivo .env."
+var isDatabaseConfigured = Boolean(connectionString);
+if (!isDatabaseConfigured) {
+  console.warn(
+    "Aviso: vari\xE1vel de ambiente DATABASE_URL n\xE3o definida. Configure a string de conex\xE3o Neon PostgreSQL nas vari\xE1veis do servidor ou no arquivo .env."
   );
 }
 var isLocalPostgres = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
-var pool = new pg.Pool({
+var rawPool = isDatabaseConfigured ? new pg.Pool({
   connectionString,
   ssl: isLocalPostgres ? void 0 : { rejectUnauthorized: true },
   max: isVercel ? 4 : 10,
@@ -28,12 +30,29 @@ var pool = new pg.Pool({
   connectionTimeoutMillis: 15e3,
   keepAlive: true,
   keepAliveInitialDelayMillis: 1e4
-});
-pool.on("error", (err) => {
-  console.error("Erro inesperado em cliente ocioso do pool Neon PostgreSQL:", err);
-});
+}) : null;
+if (rawPool) {
+  rawPool.on("error", (err) => {
+    console.error("Erro inesperado em cliente ocioso do pool Neon PostgreSQL:", err);
+  });
+}
+var missingDbError = () => new Error(
+  "Vari\xE1vel de ambiente DATABASE_URL n\xE3o definida. Configure a string de conex\xE3o Neon PostgreSQL nas vari\xE1veis do servidor."
+);
+var pool = rawPool ?? {
+  query: async () => {
+    throw missingDbError();
+  },
+  connect: async () => {
+    throw missingDbError();
+  },
+  on: () => void 0
+};
 var initPromise = null;
 function ensureDatabaseInitialized() {
+  if (!isDatabaseConfigured) {
+    return Promise.reject(missingDbError());
+  }
   if (!initPromise) {
     initPromise = initDatabase().catch((err) => {
       initPromise = null;
@@ -500,6 +519,15 @@ async function createApp() {
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
   app.get("/api/health", async (req, res) => {
+    if (!isDatabaseConfigured) {
+      return res.json({
+        status: "degraded",
+        database: "not_configured",
+        persistence: "network",
+        runtime: isVercel ? "vercel-serverless" : "node-server",
+        server_time: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
     try {
       const dbCheck = await pool.query("SELECT NOW() as server_time");
       res.json({
@@ -515,7 +543,7 @@ async function createApp() {
     }
   });
   const SAFE_USER_RETURNING = `id, name, email, role, pix_key, is_verified, verification_status, verification_docs, provider, avatar, bio, city, phone, cadastur, languages, specialties, created_at`;
-  const AUTH_SECRET = (process.env.AUTH_SECRET || process.env.SESSION_SECRET || "").trim() || crypto.createHmac("sha256", "travelsguide-session-key-v1").update(connectionString).digest("hex");
+  const AUTH_SECRET = (process.env.AUTH_SECRET || process.env.SESSION_SECRET || "").trim() || (connectionString ? crypto.createHmac("sha256", "travelsguide-session-key-v1").update(connectionString).digest("hex") : crypto.randomBytes(32).toString("hex"));
   const ALLOWED_RECIPIENT_TYPES = /* @__PURE__ */ new Set(["traveler", "guide", "admin", "partner", "general"]);
   const signAuthToken = (user) => {
     const payloadObj = {
