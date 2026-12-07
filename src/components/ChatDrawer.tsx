@@ -204,6 +204,7 @@ export function ChatDrawer({
 
     let isDisposed = false;
     let attempt = 0;
+    let hasOpened = false;
 
     const connect = () => {
       if (isDisposed) return;
@@ -222,6 +223,7 @@ export function ChatDrawer({
             return;
           }
           attempt = 0;
+          hasOpened = true;
           setIsConnectedWs(true);
           ws.send(JSON.stringify({ type: 'auth', userId: currentUser.id }));
 
@@ -316,6 +318,10 @@ export function ChatDrawer({
           }
           if (!isDisposed) {
             attempt += 1;
+            if (!hasOpened && attempt >= 2) {
+              // Serverless environments (e.g. Vercel) do not support persistent WebSockets; rely on HTTP polling
+              return;
+            }
             const delay = Math.min(1000 * Math.pow(1.6, attempt), 8000);
             reconnectTimerRef.current = window.setTimeout(connect, delay);
           }

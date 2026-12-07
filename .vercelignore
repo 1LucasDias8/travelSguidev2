@@ -1,0 +1,14 @@
+.env
+.env.local
+.env.*.local
+node_modules
+dist
+travelsguide.db
+database.sql
+python_backend
+smtp.py
+wordpress
+uploads
+.gmp_cache
+*.log
+bun.lock

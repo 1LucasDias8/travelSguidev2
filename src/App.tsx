@@ -53,7 +53,8 @@ import {
   Wallet,
   ExternalLink,
   Receipt,
-  Server
+  Server,
+  HardDrive
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -74,6 +75,8 @@ import {
 import { AdminLoginPage } from './components/AdminLoginPage';
 import { AdminAccessGate, GateAdminSessionPayload } from './components/AdminAccessGate';
 import { FacebookAuthButton, FacebookIcon } from './components/FacebookAuthButton';
+import { UserProfileModal } from './components/UserProfileModal';
+import { GoogleWorkspaceHub } from './components/GoogleWorkspaceHub';
 
 // --- Types ---
 interface User {
@@ -650,6 +653,7 @@ const Navbar = ({
   onSearch, 
   onOpenLanguageModal,
   onOpenChat,
+  onOpenProfile,
   unreadChatCount
 }: { 
   user: User | null; 
@@ -657,6 +661,7 @@ const Navbar = ({
   onSearch: (q: string) => void; 
   onOpenLanguageModal: () => void;
   onOpenChat?: () => void;
+  onOpenProfile?: () => void;
   unreadChatCount?: number;
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -729,11 +734,20 @@ const Navbar = ({
             {/* Direct Link to Guide Area / My Tours */}
             <Link 
               to="/my-tours" 
-              className="text-zinc-700 hover:text-blue-600 font-bold text-sm transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-blue-50/60"
+              className="text-zinc-700 hover:text-blue-600 font-bold text-sm transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-blue-50/60 whitespace-nowrap shrink-0"
               title="Área do Guia e Cadastro de Passeios"
             >
               <Compass className="w-4 h-4 text-blue-600" />
               <span>Área do Guia</span>
+            </Link>
+
+            <Link
+              to="/workspace"
+              className="text-zinc-600 hover:text-blue-600 font-semibold text-sm transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Conectar Google Drive e Gmail"
+            >
+              <HardDrive className="w-4 h-4 text-blue-600" />
+              <span>Drive & Gmail</span>
             </Link>
 
             {/* Language Selector Desktop Pill */}
@@ -799,8 +813,14 @@ const Navbar = ({
                     </Link>
                   </div>
                 )}
-                <div className="flex items-center gap-3 pl-1 border-l border-zinc-200">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center gap-3 pl-2 border-l border-zinc-200">
+                  <button
+                    type="button"
+                    onClick={onOpenProfile}
+                    title="Editar meu perfil"
+                    aria-label="Editar meu perfil"
+                    className="flex items-center gap-2 rounded-full pl-1 pr-2.5 py-1 hover:bg-zinc-100 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  >
                     <div className="relative">
                       {user.avatar ? (
                         <img 
@@ -830,11 +850,12 @@ const Navbar = ({
                         </div>
                       )}
                     </div>
-                    <span className="text-zinc-900 font-semibold text-sm">
+                    <span className="text-zinc-900 font-semibold text-sm whitespace-nowrap">
                       {t('hello_user')}, {user.name.split(' ')[0]}
                     </span>
-                  </div>
-                  <button onClick={onLogout} className="text-zinc-400 hover:text-red-500 font-medium text-xs transition-colors">
+                    <Edit3 className="w-3.5 h-3.5 text-zinc-400 group-hover:text-blue-600 transition-colors" />
+                  </button>
+                  <button onClick={onLogout} className="text-zinc-400 hover:text-red-500 font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer">
                     {t('logout')}
                   </button>
                 </div>
@@ -960,6 +981,10 @@ const Navbar = ({
               <Link to="/tours" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
                 {t('explore')}
               </Link>
+              <Link to="/workspace" className="flex items-center gap-2 text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
+                <HardDrive className="w-4 h-4 text-blue-600" />
+                <span>Drive & Gmail</span>
+              </Link>
               {user ? (
                 <>
                   {user.role === 'guide' && (
@@ -991,9 +1016,35 @@ const Navbar = ({
                       </Link>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-zinc-100 flex items-center justify-between">
-                    <span className="text-zinc-900 font-semibold text-sm">{t('hello_user')}, {user.name}</span>
-                    <button onClick={() => { onLogout(); setIsOpen(false); }} className="text-red-500 font-medium text-sm">
+                  <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenProfile?.();
+                        setIsOpen(false);
+                      }}
+                      className="flex items-center gap-2.5 text-left py-1.5 px-2 -ml-2 rounded-xl hover:bg-zinc-100 transition-colors cursor-pointer"
+                    >
+                      {user.avatar ? (
+                        <img
+                          src={user.avatar}
+                          alt={user.name}
+                          className="w-8 h-8 rounded-full border border-zinc-200 object-cover shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                          {user.name.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-zinc-900 font-semibold text-sm block">{t('hello_user')}, {user.name}</span>
+                        <span className="text-xs text-blue-600 font-semibold inline-flex items-center gap-1">
+                          <Edit3 className="w-3 h-3" /> Editar meu perfil
+                        </span>
+                      </div>
+                    </button>
+                    <button onClick={() => { onLogout(); setIsOpen(false); }} className="text-red-500 font-medium text-sm shrink-0 cursor-pointer">
                       {t('logout')}
                     </button>
                   </div>
@@ -5490,7 +5541,8 @@ type AdminTabId =
   | 'media'
   | 'pages'
   | 'emails'
-  | 'smtp_recipients';
+  | 'smtp_recipients'
+  | 'workspace';
 
 const AdminPanel = ({
   user,
@@ -6200,6 +6252,7 @@ const AdminPanel = ({
             { id: 'pages', label: 'Páginas Públicas' },
             { id: 'emails', label: `E-mails (${emailLogs.length})` },
             { id: 'smtp_recipients', label: 'Destinatários & SMTP' },
+            { id: 'workspace', label: 'Drive & Gmail' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -7155,6 +7208,11 @@ const AdminPanel = ({
             onTokenRefreshed={onAdminTokenRefreshed}
             onEmailDispatched={loadAllAdminData}
           />
+        )}
+
+        {/* TAB 9: CENTRAL GOOGLE DRIVE & GMAIL */}
+        {activeTab === 'workspace' && (
+          <GoogleWorkspaceHub embedded={true} />
         )}
 
         {/* Platform Fee & Security Cards */}
@@ -8269,6 +8327,8 @@ const TourDetailPage = ({
 function MainApp() {
   const [user, setUser] = useState<User | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [userAuthToken, setUserAuthToken] = useState<string | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [gateToken, setGateToken] = useState<string | null>(null);
   const [gateSource, setGateSource] = useState<'env' | 'database' | 'unclaimed' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -8391,7 +8451,10 @@ function MainApp() {
     setUser(safeUser);
     localStorage.setItem('user', JSON.stringify(safeUser));
     if (token) {
-      setAdminToken(token);
+      setUserAuthToken(token);
+      if (safeUser.role === 'admin') {
+        setAdminToken(token);
+      }
     } else if (safeUser.role !== 'admin') {
       setAdminToken(null);
     }
@@ -8400,6 +8463,8 @@ function MainApp() {
   const handleLogout = () => {
     setUser(null);
     setAdminToken(null);
+    setUserAuthToken(null);
+    setProfileModalOpen(false);
     setGateToken(null);
     setGateSource(null);
     localStorage.removeItem('user');
@@ -8466,6 +8531,7 @@ function MainApp() {
           onSearch={setSearchQuery} 
           onOpenLanguageModal={() => setIsLangModalOpen(true)}
           onOpenChat={() => handleOpenChat()}
+          onOpenProfile={() => setProfileModalOpen(true)}
           unreadChatCount={unreadChatCount}
         />
         
@@ -8578,6 +8644,7 @@ function MainApp() {
           <Route path="/terms" element={<Terms />} />
           <Route path="/privacy" element={<Privacy />} />
           <Route path="/page/:slug" element={<DynamicSitePage />} />
+          <Route path="/workspace" element={<GoogleWorkspaceHub />} />
           <Route
             path="/admin/login"
             element={
@@ -8802,6 +8869,15 @@ function MainApp() {
           />
         )}
 
+        {/* User Profile Edit Modal (triggered from clicking user icon in Navbar) */}
+        <UserProfileModal
+          isOpen={profileModalOpen}
+          user={user}
+          authToken={userAuthToken || adminToken}
+          onClose={() => setProfileModalOpen(false)}
+          onUserUpdated={(updated) => handleLogin(updated as User)}
+        />
+
         <footer className="bg-zinc-900 text-white py-16 mt-20">
           <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-4 gap-12">
             <div className="col-span-2">
@@ -8836,6 +8912,7 @@ function MainApp() {
               <ul className="space-y-4 text-zinc-400 text-sm">
                 <li><Link to="/tours" className="hover:text-blue-500 transition-colors">{t('explore')}</Link></li>
                 <li><Link to="/register-guide" className="hover:text-blue-500 transition-colors">{t('hero_guide_btn')}</Link></li>
+                <li><Link to="/workspace" className="hover:text-blue-500 transition-colors">Google Drive & Gmail</Link></li>
                 <li><Link to="/about" className="hover:text-blue-500 transition-colors">Sobre Nós</Link></li>
               </ul>
             </div>

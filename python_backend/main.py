@@ -101,6 +101,8 @@ class UserUpdateRequest(BaseModel):
     cadastur: Optional[str] = None
     languages: Optional[str] = None
     specialties: Optional[str] = None
+    current_password: Optional[str] = None
+    new_password: Optional[str] = None
 
 
 class AdminGuideUpdateRequest(UserUpdateRequest):
@@ -492,32 +494,66 @@ def get_user(user_id: int):
         return user
 
 
+def _is_safe_avatar_url(value: Optional[str]) -> bool:
+    if value is None:
+        return True
+    trimmed = value.strip()
+    if not trimmed:
+        return True
+    return bool(re.match(r"^(/uploads/[a-zA-Z0-9._-]+|https?://)", trimmed, re.I))
+
+
 @app.put("/api/users/{user_id}")
-def update_user(user_id: int, body: UserUpdateRequest):
+def update_user(
+    user_id: int,
+    body: UserUpdateRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    caller_token: Optional[Dict[str, Any]] = None
+    if authorization and authorization.startswith("Bearer "):
+        caller_token = verify_auth_token(authorization[7:].strip())
+        if not caller_token or (caller_token.get("role") != "admin" and int(caller_token.get("id", -1)) != user_id):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para editar este perfil.")
+
+    if body.name is not None and not body.name.strip():
+        raise HTTPException(status_code=400, detail="O nome não pode ficar em branco.")
+    if body.avatar is not None and not _is_safe_avatar_url(body.avatar):
+        raise HTTPException(status_code=400, detail="URL da foto de perfil inválida. Use um envio direto ou link http(s).")
+
     with get_cursor(commit=True) as cur:
         cur.execute("SELECT * FROM users WHERE id = %s", (user_id,))
         current = cur.fetchone()
         if not current:
             raise HTTPException(status_code=404, detail="Usuário não encontrado")
 
+        next_password = current["password"]
+        if body.new_password:
+            if len(body.new_password) < 6 or len(body.new_password) > 128:
+                raise HTTPException(status_code=400, detail="A nova senha deve ter entre 6 e 128 caracteres.")
+            if not (caller_token and caller_token.get("role") == "admin"):
+                if not body.current_password or not _verify_user_password(body.current_password, current.get("password")):
+                    raise HTTPException(status_code=401, detail="Senha atual incorreta.")
+            next_password = _hash_passcode_scrypt(body.new_password)
+
         cur.execute(
             """
             UPDATE users
-            SET name = %s, pix_key = %s, avatar = %s, bio = %s, city = %s, phone = %s, cadastur = %s, languages = %s, specialties = %s
+            SET name = %s, pix_key = %s, avatar = %s, bio = %s, city = %s, phone = %s, cadastur = %s, languages = %s, specialties = %s, password = %s
             WHERE id = %s
             RETURNING id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
                       bio, city, phone, cadastur, languages, specialties, created_at
             """,
             (
-                body.name if body.name is not None else current["name"],
+                body.name.strip() if body.name is not None else current["name"],
                 body.pix_key if body.pix_key is not None else current["pix_key"],
-                body.avatar if body.avatar is not None else current["avatar"],
+                body.avatar.strip() if body.avatar is not None else current["avatar"],
                 body.bio if body.bio is not None else current.get("bio"),
                 body.city if body.city is not None else current.get("city"),
                 body.phone if body.phone is not None else current.get("phone"),
                 body.cadastur if body.cadastur is not None else current.get("cadastur"),
                 body.languages if body.languages is not None else current.get("languages"),
                 body.specialties if body.specialties is not None else current.get("specialties"),
+                next_password,
                 user_id,
             ),
         )

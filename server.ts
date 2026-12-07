@@ -1,8 +1,6 @@
 import express from "express";
 import http from "http";
 import fs from "fs";
-import { WebSocketServer, WebSocket } from "ws";
-import { createServer as createViteServer } from "vite";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
@@ -14,6 +12,7 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 const connectionString = (process.env.DATABASE_URL || "").trim();
 if (!connectionString) {
@@ -28,8 +27,8 @@ const isLocalPostgres =
 const pool = new pg.Pool({
   connectionString,
   ssl: isLocalPostgres ? undefined : { rejectUnauthorized: true },
-  max: 10,
-  idleTimeoutMillis: 30000,
+  max: isVercel ? 4 : 10,
+  idleTimeoutMillis: isVercel ? 10000 : 30000,
   connectionTimeoutMillis: 15000,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10000,
@@ -38,6 +37,18 @@ const pool = new pg.Pool({
 pool.on("error", (err) => {
   console.error("Erro inesperado em cliente ocioso do pool Neon PostgreSQL:", err);
 });
+
+let initPromise: Promise<void> | null = null;
+
+function ensureDatabaseInitialized() {
+  if (!initPromise) {
+    initPromise = initDatabase().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
 
 async function initDatabase(retries = 3) {
   let client;
@@ -473,17 +484,20 @@ async function initDatabase(retries = 3) {
   }
 }
 
-async function startServer() {
-  // Initialize Neon PostgreSQL database schema, tables, indexes and seed data
-  await initDatabase();
+async function createApp() {
+  // Initialize Neon PostgreSQL database schema, tables, indexes and seed data once per cold start
+  await ensureDatabaseInitialized();
 
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
 
-  // Static uploads directory & Network DB media serving
-  const uploadsDir = path.join(__dirname, "uploads");
-  if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+  // Static uploads directory & Network DB media serving (read-only safe on Vercel)
+  const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(__dirname, "uploads");
+  try {
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
+  } catch (fsErr) {
+    console.warn("Aviso: diretório local de uploads indisponível (usando banco Neon):", fsErr);
   }
 
   // Serve persisted media directly from Neon PostgreSQL across the network
@@ -519,6 +533,7 @@ async function startServer() {
         status: "ok",
         database: "neon-postgresql",
         persistence: "network",
+        runtime: isVercel ? "vercel-serverless" : "node-server",
         server_time: dbCheck.rows[0].server_time,
       });
     } catch (error) {
@@ -527,63 +542,12 @@ async function startServer() {
     }
   });
 
-  // API Routes
-  app.get("/api/users/:id", async (req, res) => {
-    try {
-      const { id } = req.params;
-      const result = await pool.query(
-        `SELECT id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
-                bio, city, phone, cadastur, languages, specialties, created_at
-         FROM users WHERE id = $1`,
-        [id]
-      );
-      if (result.rows.length === 0) {
-        return res.status(404).json({ error: "Usuário não encontrado" });
-      }
-      res.json(result.rows[0]);
-    } catch (error) {
-      console.error("Erro ao buscar usuário:", error);
-      res.status(500).json({ error: "Erro ao buscar usuário" });
-    }
-  });
-
-  app.put("/api/users/:id", async (req, res) => {
-    try {
-      const { id } = req.params;
-      const { name, pix_key, avatar, bio, city, phone, cadastur, languages, specialties } = req.body;
-      const existing = await pool.query("SELECT * FROM users WHERE id = $1", [id]);
-      if (existing.rows.length === 0) {
-        return res.status(404).json({ error: "Usuário não encontrado" });
-      }
-      const current = existing.rows[0];
-      const updated = await pool.query(
-        `UPDATE users 
-         SET name = $1, pix_key = $2, avatar = $3, bio = $4, city = $5, phone = $6, cadastur = $7, languages = $8, specialties = $9
-         WHERE id = $10
-         RETURNING id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
-                   bio, city, phone, cadastur, languages, specialties, created_at`,
-        [
-          name !== undefined ? name : current.name,
-          pix_key !== undefined ? pix_key : current.pix_key,
-          avatar !== undefined ? avatar : current.avatar,
-          bio !== undefined ? bio : current.bio,
-          city !== undefined ? city : current.city,
-          phone !== undefined ? phone : current.phone,
-          cadastur !== undefined ? cadastur : current.cadastur,
-          languages !== undefined ? languages : current.languages,
-          specialties !== undefined ? specialties : current.specialties,
-          id,
-        ]
-      );
-      res.json(updated.rows[0]);
-    } catch (error) {
-      console.error("Erro ao atualizar usuário:", error);
-      res.status(500).json({ error: "Erro ao atualizar dados do usuário" });
-    }
-  });
+  // API Routes (users routes defined right after auth helpers below)
   const SAFE_USER_RETURNING = `id, name, email, role, pix_key, is_verified, verification_status, verification_docs, provider, avatar, bio, city, phone, cadastur, languages, specialties, created_at`;
 
-  const AUTH_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const AUTH_SECRET =
+    (process.env.AUTH_SECRET || process.env.SESSION_SECRET || "").trim() ||
+    crypto.createHmac("sha256", "travelsguide-session-key-v1").update(connectionString).digest("hex");
   const ALLOWED_RECIPIENT_TYPES = new Set(["traveler", "guide", "admin", "partner", "general"]);
 
   const signAuthToken = (user: { id: number; email: string; role: string }) => {
@@ -741,6 +705,115 @@ async function startServer() {
     return safe;
   };
 
+  const isSafeAvatarUrl = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) return true;
+    return /^(\/uploads\/[a-zA-Z0-9._-]+|https?:\/\/)/i.test(trimmed);
+  };
+
+  app.get("/api/users/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const result = await pool.query(
+        `SELECT id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
+                bio, city, phone, cadastur, languages, specialties, created_at
+         FROM users WHERE id = $1`,
+        [id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado" });
+      }
+      res.json(result.rows[0]);
+    } catch (error) {
+      console.error("Erro ao buscar usuário:", error);
+      res.status(500).json({ error: "Erro ao buscar usuário" });
+    }
+  });
+
+  app.put("/api/users/:id", async (req, res) => {
+    try {
+      const userId = Number(req.params.id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "Identificador de usuário inválido." });
+      }
+
+      const authHeader = req.headers.authorization || "";
+      let callerToken: { id: number; email: string; role: string } | null = null;
+      if (authHeader.startsWith("Bearer ")) {
+        callerToken = verifyAuthToken(authHeader.slice(7).trim());
+        if (!callerToken || (callerToken.role !== "admin" && Number(callerToken.id) !== userId)) {
+          return res.status(403).json({ error: "Você não tem permissão para editar este perfil." });
+        }
+      }
+
+      const {
+        name,
+        pix_key,
+        avatar,
+        bio,
+        city,
+        phone,
+        cadastur,
+        languages,
+        specialties,
+        current_password,
+        new_password,
+      } = req.body || {};
+
+      if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+        return res.status(400).json({ error: "O nome não pode ficar em branco." });
+      }
+      if (avatar !== undefined && (typeof avatar !== "string" || !isSafeAvatarUrl(avatar))) {
+        return res.status(400).json({ error: "URL da foto de perfil inválida. Use um envio direto ou link http(s)." });
+      }
+
+      const existing = await pool.query("SELECT * FROM users WHERE id = $1", [userId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Usuário não encontrado" });
+      }
+      const current = existing.rows[0];
+
+      let nextPassword = current.password;
+      if (typeof new_password === "string" && new_password.length > 0) {
+        if (new_password.length < 6 || new_password.length > 128) {
+          return res.status(400).json({ error: "A nova senha deve ter entre 6 e 128 caracteres." });
+        }
+        const isAdminOverride = callerToken?.role === "admin";
+        if (!isAdminOverride) {
+          if (typeof current_password !== "string" || !verifyUserPassword(current_password, current.password)) {
+            return res.status(401).json({ error: "Senha atual incorreta." });
+          }
+        }
+        nextPassword = hashPasscodeScrypt(new_password);
+      }
+
+      const updated = await pool.query(
+        `UPDATE users 
+         SET name = $1, pix_key = $2, avatar = $3, bio = $4, city = $5, phone = $6, cadastur = $7, languages = $8, specialties = $9, password = $10
+         WHERE id = $11
+         RETURNING id, name, email, role, pix_key, is_verified, verification_status, provider, avatar,
+                   bio, city, phone, cadastur, languages, specialties, created_at`,
+        [
+          name !== undefined ? String(name).trim() : current.name,
+          pix_key !== undefined ? String(pix_key) : current.pix_key,
+          avatar !== undefined ? String(avatar).trim() : current.avatar,
+          bio !== undefined ? String(bio) : current.bio,
+          city !== undefined ? String(city) : current.city,
+          phone !== undefined ? String(phone) : current.phone,
+          cadastur !== undefined ? String(cadastur) : current.cadastur,
+          languages !== undefined ? String(languages) : current.languages,
+          specialties !== undefined ? String(specialties) : current.specialties,
+          nextPassword,
+          userId,
+        ]
+      );
+      res.json(updated.rows[0]);
+    } catch (error) {
+      console.error("Erro ao atualizar usuário:", error);
+      res.status(500).json({ error: "Erro ao atualizar dados do usuário" });
+    }
+  });
+
   const getAdminGateState = async () => {
     const envPasscode = (process.env.ADMIN_ACCESS_PASSCODE || "").trim();
     if (envPasscode) {
@@ -785,17 +858,39 @@ async function startServer() {
   const isValidEmail = (email: string) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email);
   const isValidSmtpHost = (host: string) => /^[a-zA-Z0-9.-]{3,253}$/.test(host) && !host.startsWith(".") && !host.endsWith(".");
 
+  const getConfiguredPublicAppUrl = () => {
+    const envAppUrl = (process.env.APP_URL || "").trim();
+    if (envAppUrl && envAppUrl !== "MY_APP_URL") {
+      try {
+        return new URL(envAppUrl).origin;
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    const vercelProd = (process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim();
+    if (vercelProd) {
+      return `https://${vercelProd.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+    }
+    const vercelUrl = (process.env.VERCEL_URL || "").trim();
+    if (vercelUrl) {
+      return `https://${vercelUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+    }
+    return "";
+  };
+
   const isAllowedAppOrigin = (origin: string) => {
     try {
       const parsed = new URL(origin);
       const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol === "https:" && host.endsWith(".run.app")) return true;
+      if (parsed.protocol === "https:" && (host.endsWith(".run.app") || host.endsWith(".vercel.app"))) {
+        return true;
+      }
       if ((parsed.protocol === "http:" || parsed.protocol === "https:") && (host === "localhost" || host === "127.0.0.1")) {
         return true;
       }
-      if (process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL") {
-        const envOrigin = new URL(process.env.APP_URL).origin;
-        if (parsed.origin === envOrigin) return true;
+      const configured = getConfiguredPublicAppUrl();
+      if (configured && parsed.origin === configured) {
+        return true;
       }
       return false;
     } catch {
@@ -820,6 +915,10 @@ async function startServer() {
     const candidate = `${protoHeader}://${hostHeader}`;
     if (isAllowedAppOrigin(candidate)) {
       return new URL(candidate).origin;
+    }
+    const vercelPublicUrl = getConfiguredPublicAppUrl();
+    if (vercelPublicUrl) {
+      return vercelPublicUrl;
     }
     return "http://localhost:3000";
   };
@@ -1075,7 +1174,7 @@ async function startServer() {
     const safeEmailHtml = escapeHtml(cleanEmail);
     const isGuide = role === "guide";
     const roleLabel = isGuide ? "Guia Credenciado" : role === "admin" ? "Administrador" : "Viajante";
-    const appUrl = (process.env.APP_URL || "https://travelsguide.com").replace(/\/+$/, "");
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
     const targetPath = isGuide ? "/my-tours" : role === "admin" ? "/admin" : "/tours";
     const ctaText = isGuide ? "Acessar Painel do Guia" : role === "admin" ? "Acessar Painel Admin" : "Explorar Passeios";
@@ -3530,14 +3629,14 @@ async function startServer() {
   });
 
   // --- Real-Time Chat API (Tourist <-> Guide) ---
-  const connectedUsers = new Map<number, Set<WebSocket>>();
+  const connectedUsers = new Map<number, Set<any>>();
 
   function sendWsToUser(userId: number, eventPayload: any) {
     const clients = connectedUsers.get(Number(userId));
     if (!clients || clients.size === 0) return;
     const raw = JSON.stringify(eventPayload);
     clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === 1) {
         client.send(raw);
       }
     });
@@ -4439,8 +4538,56 @@ async function startServer() {
     }
   });
 
-  // Vite middleware for development
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "Endpoint não encontrado" });
+  });
+
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === "entity.too.large") {
+      return res.status(413).json({
+        error: "Arquivo ou requisição muito grande. Reduza o tamanho da imagem (máximo recomendado de 3 MB) e tente novamente.",
+      });
+    }
+    if (err) {
+      console.error("Erro não tratado na API:", err);
+      return res.status(err.status || 500).json({ error: "Erro interno no servidor" });
+    }
+    next();
+  });
+
+  return { app, connectedUsers, sendWsToUser, broadcastWsMessage };
+}
+
+let cachedAppPromise: Promise<ReturnType<typeof createApp> extends Promise<infer T> ? T : never> | null = null;
+
+async function getServerBundle() {
+  if (!cachedAppPromise) {
+    cachedAppPromise = createApp().catch((err) => {
+      cachedAppPromise = null;
+      throw err;
+    });
+  }
+  return cachedAppPromise;
+}
+
+export async function getExpressApp() {
+  const bundle = await getServerBundle();
+  return bundle.app;
+}
+
+export default async function handler(req: any, res: any) {
+  const app = await getExpressApp();
+  return app(req, res);
+}
+
+async function startServer() {
+  const { app, connectedUsers, sendWsToUser, broadcastWsMessage } = await getServerBundle();
+  const PORT = Number(process.env.PORT) || 3000;
+
+  // Vite middleware for development or static dist serving for standalone Node production
   if (process.env.NODE_ENV !== "production") {
+    const vitePkg = "vite";
+    const { createServer: createViteServer } = (await import(/* @vite-ignore */ vitePkg)) as typeof import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -4457,6 +4604,8 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
+  const wsPkg = "ws";
+  const { WebSocketServer, WebSocket } = (await import(/* @vite-ignore */ wsPkg)) as typeof import("ws");
   const wss = new WebSocketServer({ server, path: "/ws/chat" });
 
   wss.on("connection", (ws, req) => {
@@ -4600,7 +4749,17 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error("Erro fatal ao iniciar servidor:", err);
-  process.exit(1);
-});
+const entryScript = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const isMainServerEntry =
+  !isVercel &&
+  Boolean(entryScript) &&
+  (entryScript === path.resolve(__filename) ||
+    entryScript.endsWith(`${path.sep}server.ts`) ||
+    entryScript.endsWith(`${path.sep}server.js`));
+
+if (isMainServerEntry) {
+  startServer().catch((err) => {
+    console.error("Erro fatal ao iniciar servidor:", err);
+    process.exit(1);
+  });
+}
