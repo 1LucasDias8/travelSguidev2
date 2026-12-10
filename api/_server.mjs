@@ -12,19 +12,44 @@ var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var projectRoot = path.basename(__dirname) === "api" ? path.resolve(__dirname, "..") : __dirname;
 var isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
-dotenv.config({ path: path.join(projectRoot, ".env") });
+dotenv.config({
+  path: path.join(projectRoot, ".env"),
+  override: process.env.DATABASE_URL !== ""
+});
 dotenv.config();
-var connectionString = (process.env.DATABASE_URL || "").trim();
+function resolveDatabaseConnectionString() {
+  const directUrl = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.DATABASE_URL_UNPOOLED,
+    process.env.POSTGRES_URL_NON_POOLING,
+    process.env.POSTGRES_URL_NO_SSL
+  ].map((v) => (v || "").trim()).find(Boolean);
+  if (directUrl) return directUrl;
+  const pgHost = (process.env.PGHOST || process.env.POSTGRES_HOST || "").trim();
+  const pgUser = (process.env.PGUSER || process.env.POSTGRES_USER || "").trim();
+  const pgPassword = (process.env.PGPASSWORD || process.env.POSTGRES_PASSWORD || "").trim();
+  const pgDatabase = (process.env.PGDATABASE || process.env.POSTGRES_DATABASE || "").trim();
+  if (pgHost && pgUser && pgDatabase) {
+    const auth = pgPassword ? `${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPassword)}` : encodeURIComponent(pgUser);
+    const isLocal = pgHost === "localhost" || pgHost === "127.0.0.1";
+    return `postgresql://${auth}@${pgHost}/${encodeURIComponent(pgDatabase)}${isLocal ? "" : "?sslmode=require"}`;
+  }
+  return "";
+}
+var connectionString = resolveDatabaseConnectionString();
 var isDatabaseConfigured = Boolean(connectionString);
 if (!isDatabaseConfigured) {
   console.warn(
-    "Aviso: vari\xE1vel de ambiente DATABASE_URL n\xE3o definida. Configure a string de conex\xE3o Neon PostgreSQL nas vari\xE1veis do servidor ou no arquivo .env."
+    "Aviso: vari\xE1vel de ambiente DATABASE_URL n\xE3o definida neste ambiente. Usando banco SQLite embarcado como conting\xEAncia autom\xE1tica."
   );
 }
 var isLocalPostgres = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+var isExplicitNoSsl = connectionString.includes("sslmode=disable") || !process.env.DATABASE_URL && !process.env.POSTGRES_URL && Boolean(process.env.POSTGRES_URL_NO_SSL);
 var rawPool = isDatabaseConfigured ? new pg.Pool({
   connectionString,
-  ssl: isLocalPostgres ? void 0 : { rejectUnauthorized: true },
+  ssl: isLocalPostgres || isExplicitNoSsl ? void 0 : { rejectUnauthorized: true },
   max: isVercel ? 4 : 10,
   idleTimeoutMillis: isVercel ? 1e4 : 3e4,
   connectionTimeoutMillis: 15e3,
@@ -36,23 +61,146 @@ if (rawPool) {
     console.error("Erro inesperado em cliente ocioso do pool Neon PostgreSQL:", err);
   });
 }
-var missingDbError = () => new Error(
-  "Vari\xE1vel de ambiente DATABASE_URL n\xE3o definida. Configure a string de conex\xE3o Neon PostgreSQL nas vari\xE1veis do servidor."
-);
-var pool = rawPool ?? {
-  query: async () => {
-    throw missingDbError();
-  },
-  connect: async () => {
-    throw missingDbError();
-  },
+var sqliteDbInstance = null;
+var sqliteDbPromise = null;
+async function getSqliteDb() {
+  if (sqliteDbInstance) return sqliteDbInstance;
+  if (!sqliteDbPromise) {
+    sqliteDbPromise = (async () => {
+      const sqliteMod = "node:sqlite";
+      const { DatabaseSync } = await import(
+        /* @vite-ignore */
+        sqliteMod
+      );
+      const dbPath = isVercel ? path.join("/tmp", "travelsguide.db") : path.join(projectRoot, "travelsguide.db");
+      try {
+        sqliteDbInstance = new DatabaseSync(dbPath);
+      } catch {
+        sqliteDbInstance = new DatabaseSync(":memory:");
+      }
+      sqliteDbInstance.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+      return sqliteDbInstance;
+    })();
+  }
+  return sqliteDbPromise;
+}
+function splitSqlStatements(sql) {
+  const statements = [];
+  let current = "";
+  let inSingleQuote = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && sql[i - 1] !== "\\") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      current += ch;
+    } else if (ch === ";" && !inSingleQuote) {
+      if (current.trim()) statements.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+function replacePgParamsOutsideQuotes(sql) {
+  let out = "";
+  let inSingleQuote = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && sql[i - 1] !== "\\") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        out += "''";
+        i++;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      out += ch;
+    } else if (ch === "$" && !inSingleQuote && /\d/.test(sql[i + 1] || "")) {
+      let j = i + 1;
+      while (j < sql.length && /\d/.test(sql[j])) j++;
+      out += `?${sql.slice(i + 1, j)}`;
+      i = j - 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+function translatePgToSqlite(sql) {
+  let s = sql.replace(/SERIAL\s+PRIMARY\s+KEY/gi, "INTEGER PRIMARY KEY AUTOINCREMENT").replace(/TIMESTAMP\s+WITH\s+TIME\s+ZONE\s+DEFAULT\s+CURRENT_TIMESTAMP/gi, "TEXT DEFAULT CURRENT_TIMESTAMP").replace(/DOUBLE\s+PRECISION/gi, "REAL").replace(/NUMERIC\s*\(\s*10\s*,\s*2\s*\)/gi, "REAL").replace(/\bBYTEA\b/gi, "BLOB").replace(/ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS/gi, "ALTER TABLE $1 ADD COLUMN").replace(/NOW\(\)\s*-\s*INTERVAL\s*'(\d+)\s+days?'/gi, "datetime('now', '-$1 days')").replace(/\bNOW\(\)/gi, "CURRENT_TIMESTAMP").replace(/::(?:numeric|float|int|text|boolean)\b/gi, "").replace(/\bILIKE\b/gi, "LIKE");
+  return replacePgParamsOutsideQuotes(s);
+}
+function normalizeSqliteRow(row) {
+  const out = {};
+  for (const [k, v] of Object.entries(row || {})) {
+    if (typeof v === "bigint") out[k] = Number(v);
+    else if (v instanceof Uint8Array && !Buffer.isBuffer(v)) out[k] = Buffer.from(v);
+    else out[k] = v;
+  }
+  return out;
+}
+async function runSqliteQuery(text, params) {
+  const db = await getSqliteDb();
+  const trimmed = text.trim();
+  if (/pg_get_serial_sequence|setval\(/i.test(trimmed)) {
+    return { rows: [], rowCount: 0 };
+  }
+  const boundParams = (params || []).map((p) => {
+    if (p === void 0) return null;
+    if (typeof p === "boolean") return p ? 1 : 0;
+    return p;
+  });
+  if (boundParams.length === 0) {
+    const stmts = splitSqlStatements(trimmed);
+    if (stmts.length > 1 || /^\s*(CREATE|ALTER|DROP|PRAGMA)\b/i.test(trimmed)) {
+      for (const rawStmt of stmts) {
+        if (/pg_get_serial_sequence|setval\(/i.test(rawStmt)) continue;
+        const translated2 = translatePgToSqlite(rawStmt);
+        try {
+          db.exec(translated2);
+        } catch (err) {
+          if (/duplicate column name/i.test(err?.message || "")) continue;
+          throw err;
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+  }
+  const translated = translatePgToSqlite(trimmed);
+  try {
+    const stmt = db.prepare(translated);
+    const hasReturning = /\bRETURNING\b/i.test(translated);
+    const isSelect = /^\s*(SELECT|WITH|PRAGMA)\b/i.test(translated);
+    if (isSelect || hasReturning) {
+      const rows = stmt.all(...boundParams).map(normalizeSqliteRow);
+      return { rows, rowCount: rows.length };
+    }
+    const info = stmt.run(...boundParams);
+    return { rows: [], rowCount: Number(info?.changes ?? 0) };
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(err?.message || "")) {
+      err.code = "23505";
+    }
+    throw err;
+  }
+}
+var sqlitePoolShim = {
+  query: runSqliteQuery,
+  connect: async () => ({
+    query: runSqliteQuery,
+    release: () => void 0
+  }),
   on: () => void 0
 };
+var pool = rawPool ?? sqlitePoolShim;
 var initPromise = null;
 function ensureDatabaseInitialized() {
-  if (!isDatabaseConfigured) {
-    return Promise.reject(missingDbError());
-  }
   if (!initPromise) {
     initPromise = initDatabase().catch((err) => {
       initPromise = null;
@@ -453,6 +601,8 @@ async function initDatabase(retries = 3) {
         [pg2.slug, pg2.title, pg2.subtitle, pg2.hero_image_url, pg2.content_json]
       );
     }
+    const existingMediaRows = await client.query("SELECT filename FROM uploaded_media");
+    const existingMediaSet = new Set(existingMediaRows.rows.map((r) => String(r.filename)));
     const mediaSeedDirs = [
       path.join(projectRoot, "public", "uploads"),
       path.join(projectRoot, "dist", "uploads")
@@ -462,6 +612,7 @@ async function initDatabase(retries = 3) {
         const files = fs.readdirSync(dir);
         for (const fname of files) {
           if (!/\.(png|jpe?g|webp|gif)$/i.test(fname)) continue;
+          if (existingMediaSet.has(fname)) continue;
           try {
             const buf = fs.readFileSync(path.join(dir, fname));
             const ext = path.extname(fname).toLowerCase();
@@ -544,22 +695,20 @@ async function createApp() {
   });
   app.get("/uploads/:filename", async (req, res, next) => {
     const { filename } = req.params;
-    if (isDatabaseConfigured) {
-      try {
-        await ensureDatabaseInitialized().catch(() => void 0);
-        const result = await pool.query(
-          "SELECT mime_type, data FROM uploaded_media WHERE filename = $1",
-          [filename]
-        );
-        if (result.rows.length > 0) {
-          const media = result.rows[0];
-          res.setHeader("Content-Type", media.mime_type || "image/jpeg");
-          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          return res.send(media.data);
-        }
-      } catch (err) {
-        console.error("Erro ao servir m\xEDdia do banco Neon (tentando fallback est\xE1tico):", err);
+    try {
+      await ensureDatabaseInitialized().catch(() => void 0);
+      const result = await pool.query(
+        "SELECT mime_type, data FROM uploaded_media WHERE filename = $1",
+        [filename]
+      );
+      if (result.rows.length > 0) {
+        const media = result.rows[0];
+        res.setHeader("Content-Type", media.mime_type || "image/jpeg");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        return res.send(media.data);
       }
+    } catch (err) {
+      console.error("Erro ao servir m\xEDdia do banco (tentando fallback est\xE1tico):", err);
     }
     next();
   });
@@ -573,23 +722,15 @@ async function createApp() {
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
   app.get("/api/health", async (req, res) => {
-    if (!isDatabaseConfigured) {
-      return res.json({
-        status: "degraded",
-        database: "not_configured",
-        persistence: "network",
-        runtime: isVercel ? "vercel-serverless" : "node-server",
-        server_time: (/* @__PURE__ */ new Date()).toISOString()
-      });
-    }
     try {
+      await ensureDatabaseInitialized();
       const dbCheck = await pool.query("SELECT NOW() as server_time");
       res.json({
         status: "ok",
-        database: "neon-postgresql",
-        persistence: "network",
+        database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
+        persistence: isDatabaseConfigured ? "network" : "local",
         runtime: isVercel ? "vercel-serverless" : "node-server",
-        server_time: dbCheck.rows[0].server_time
+        server_time: dbCheck.rows[0]?.server_time || (/* @__PURE__ */ new Date()).toISOString()
       });
     } catch (error) {
       console.error("Database health check failed:", error);
@@ -3509,8 +3650,9 @@ Equipe travelSguide`,
       if (sId === rId) {
         return res.status(400).json({ error: "N\xE3o \xE9 poss\xEDvel enviar mensagens para si mesmo." });
       }
-      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [
-        [sId, rId]
+      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id IN ($1, $2)", [
+        sId,
+        rId
       ]);
       const usersById = new Map(usersCheck.rows.map((r) => [Number(r.id), r]));
       if (!usersById.has(sId)) {
@@ -3869,7 +4011,7 @@ Equipe travelSguide`,
       if (sId === rId) {
         return res.status(400).json({ error: "Remetente e destinat\xE1rio precisam ser usu\xE1rios diferentes." });
       }
-      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [[sId, rId]]);
+      const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id IN ($1, $2)", [sId, rId]);
       const usersById = new Map(usersCheck.rows.map((u) => [Number(u.id), u]));
       if (!usersById.has(sId) || !usersById.has(rId)) {
         return res.status(404).json({ error: "Remetente ou destinat\xE1rio n\xE3o encontrado." });
@@ -4376,8 +4518,9 @@ async function startServer() {
             return;
           }
           registerUserSocket(sId);
-          const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id = ANY($1::int[])", [
-            [sId, rId]
+          const usersCheck = await pool.query("SELECT id, name, role FROM users WHERE id IN ($1, $2)", [
+            sId,
+            rId
           ]);
           const usersById = new Map(usersCheck.rows.map((r) => [Number(r.id), r]));
           if (!usersById.has(sId) || !usersById.has(rId)) {
