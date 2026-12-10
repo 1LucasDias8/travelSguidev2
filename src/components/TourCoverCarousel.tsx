@@ -10,7 +10,7 @@ interface TourCoverCarouselProps {
   showPhotoBadge?: boolean;
 }
 
-// Rich destination photos lookup for tourist spots in Brazil & Santa Catarina
+// Rich destination photos lookup for tourist spots in Brazil & Santa Catarina (persisted in DB + /uploads)
 const DESTINATION_PHOTOS_MAP: Array<{
   keywords: string[];
   photos: string[];
@@ -18,73 +18,90 @@ const DESTINATION_PHOTOS_MAP: Array<{
   {
     keywords: ['florianópolis', 'florianopolis', 'floripa', 'ilha da magia', 'campeche', 'hercílio luz', 'hercilio luz', 'lagoa da conceição'],
     photos: [
-      'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop', // Centro Histórico & Praça XV
-      'https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop', // Ponte Hercílio Luz Iluminada
-      'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop', // Mercado Público & Arquitetura Colonial
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop', // Ilha do Campeche / Águas Cristalinas
-      'https://images.unsplash.com/photo-1544551763-46a013bb70d5?q=80&w=1200&auto=format&fit=crop'  // Lagoa da Conceição & Barcos
+      '/uploads/florianopolis_centro_historico.jpg', // Centro Histórico & Praça XV
+      '/uploads/florianopolis_ponte_hercilio.jpg',   // Ponte Hercílio Luz Iluminada
+      '/uploads/mercado_publico_arquitetura.jpg',    // Mercado Público & Arquitetura Colonial
+      '/uploads/praia_aguas_cristalinas.jpg',        // Ilha do Campeche / Águas Cristalinas
+      '/uploads/lagoa_barco_passeio.jpg'             // Lagoa da Conceição & Barcos
     ]
   },
   {
     keywords: ['rio de janeiro', 'rio', 'lapa', 'copacabana', 'ipanema', 'cristo', 'paço imperial'],
     photos: [
-      'https://images.unsplash.com/photo-1483729558449-99ef09a8c325?q=80&w=1200&auto=format&fit=crop', // Centro Histórico & Praça XV
-      'https://images.unsplash.com/photo-1516306580123-e6e52b1b7b5f?q=80&w=1200&auto=format&fit=crop', // Paço Imperial & Centro Cultural
-      'https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=1200&auto=format&fit=crop', // Baía de Guanabara & Pão de Açúcar
-      'https://images.unsplash.com/photo-1518638150340-f706e86654de?q=80&w=1200&auto=format&fit=crop'  // Arcos da Lapa & Noite
+      '/uploads/rio_cristo_vista.jpg',   // Centro Histórico & Cristo Redentor
+      '/uploads/rio_paco_cidade.jpg',    // Paço Imperial & Centro Cultural
+      '/uploads/rio_baia_montanhas.jpg', // Baía de Guanabara & Pão de Açúcar
+      '/uploads/rio_lapa_noite.jpg'      // Arcos da Lapa & Noite
     ]
   },
   {
     keywords: ['pedra do baú', 'pedra do bau', 'sapucaí', 'sapucai', 'mantiqueira', 'campos do jordão', 'campos do jordao'],
     photos: [
-      'https://images.unsplash.com/photo-1580619305218-8423a7ef79b4?q=80&w=1200&auto=format&fit=crop', // Complexo da Pedra do Baú
-      'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1200&auto=format&fit=crop', // Trilha Ecológica dos Picos
-      'https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?q=80&w=1200&auto=format&fit=crop', // Pôr do Sol na Serra da Mantiqueira
-      'https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?q=80&w=1200&auto=format&fit=crop'  // Cachoeiras e Natureza
+      '/uploads/pedra_bau_pico.jpg',     // Complexo da Pedra do Baú
+      '/uploads/trilha_montanha.jpg',    // Trilha Ecológica dos Picos
+      '/uploads/serra_por_do_sol.jpg',   // Pôr do Sol na Serra da Mantiqueira
+      '/uploads/cachoeira_natureza.jpg'  // Cachoeiras e Natureza
     ]
   },
   {
     keywords: ['salvador', 'pelourinho', 'bahia', 'farol da barra', 'elevador lacerda', 'mercado modelo'],
     photos: [
-      'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop', // Casarões Coloridos do Pelourinho
-      'https://images.unsplash.com/photo-1571407970349-bc81e7e96d47?q=80&w=1200&auto=format&fit=crop', // Elevador Lacerda & Baía de Todos-os-Santos
-      'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=1200&auto=format&fit=crop', // Culinária Típica Baiana & Acarajé
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop'  // Farol da Barra & Praia
+      '/uploads/salvador_pelourinho.jpg',    // Casarões Coloridos do Pelourinho
+      '/uploads/salvador_baia_elevador.jpg', // Elevador Lacerda & Baía de Todos-os-Santos
+      '/uploads/culinaria_baiana.jpg',       // Culinária Típica Baiana & Acarajé
+      '/uploads/praia_aguas_cristalinas.jpg' // Farol da Barra & Praia
     ]
   },
   {
     keywords: ['balneário camboriú', 'balneario camboriu', 'camboriu', 'roda gigante', 'molhe'],
     photos: [
-      'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?q=80&w=1200&auto=format&fit=crop', // Orla e Arranha-céus de BC
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop', // Praia Central & Areia
-      'https://images.unsplash.com/photo-1544551763-46a013bb70d5?q=80&w=1200&auto=format&fit=crop'  // Passeio de Barco Pirata
+      '/uploads/balneario_camboriu_orla.jpg', // Orla e Arranha-céus de BC
+      '/uploads/praia_aguas_cristalinas.jpg', // Praia Central & Areia
+      '/uploads/lagoa_barco_passeio.jpg'      // Passeio de Barco Pirata
     ]
   },
   {
     keywords: ['bombinhas', 'morro do macaco', 'sepultura', 'quatro ilhas'],
     photos: [
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop', // Praia da Sepultura
-      'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1200&auto=format&fit=crop', // Mirante do Morro do Macaco
-      'https://images.unsplash.com/photo-1544551763-46a013bb70d5?q=80&w=1200&auto=format&fit=crop'  // Mergulho e Vida Marinha
+      '/uploads/praia_aguas_cristalinas.jpg', // Praia da Sepultura
+      '/uploads/trilha_montanha.jpg',         // Mirante do Morro do Macaco
+      '/uploads/lagoa_barco_passeio.jpg'      // Mergulho e Vida Marinha
     ]
   },
   {
     keywords: ['blumenau', 'vila germânica', 'vila germanica', 'oktoberfest'],
     photos: [
-      'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop', // Arquitetura Enxaimel
-      'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=1200&auto=format&fit=crop', // Cervejarias e Gastronomia Germânica
-      'https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?q=80&w=1200&auto=format&fit=crop'  // Vale Europeu
+      '/uploads/mercado_publico_arquitetura.jpg', // Arquitetura Enxaimel
+      '/uploads/culinaria_baiana.jpg',            // Cervejarias e Gastronomia
+      '/uploads/serra_por_do_sol.jpg'             // Vale Europeu
     ]
   },
   {
     keywords: ['urubici', 'serra do rio do rastro', 'serra catarinense', 'morro da igreja', 'pedra furada'],
     photos: [
-      'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1200&auto=format&fit=crop', // Morro da Igreja & Neve/Frio
-      'https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?q=80&w=1200&auto=format&fit=crop', // Curvas da Serra do Rio do Rastro
-      'https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?q=80&w=1200&auto=format&fit=crop'  // Cascata do Avencal
+      '/uploads/trilha_montanha.jpg',    // Morro da Igreja & Neve/Frio
+      '/uploads/serra_por_do_sol.jpg',   // Curvas da Serra do Rio do Rastro
+      '/uploads/cachoeira_natureza.jpg'  // Cascata do Avencal
     ]
   }
 ];
+
+export const DEFAULT_TOUR_FALLBACK_PHOTO = '/uploads/praia_aguas_cristalinas.jpg';
+
+const LEGACY_BROKEN_IMAGE_MAP: Array<[string, string]> = [
+  ['photo-1502923466035-21b97aeb9ac4', '/uploads/hero_home_travel.jpg'],
+  ['photo-1578002573559-689b0bb4343a', '/uploads/florianopolis_centro_historico.jpg'],
+  ['photo-1599408162165-01a2944579bb', '/uploads/salvador_pelourinho.jpg'],
+];
+
+export function normalizeMediaUrl(url?: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  for (const [legacyId, replacement] of LEGACY_BROKEN_IMAGE_MAP) {
+    if (trimmed.includes(legacyId)) return replacement;
+  }
+  return trimmed;
+}
 
 const isValidImageUrl = (url: string) =>
   url.startsWith('http') || url.startsWith('/uploads/') || url.startsWith('data:');
@@ -94,7 +111,7 @@ export function getTourPhotosList(imageUrl?: string, tourId?: number, location?:
   if (imageUrl && imageUrl.trim()) {
     const list = imageUrl
       .split(',')
-      .map(url => url.trim())
+      .map(url => normalizeMediaUrl(url))
       .filter(url => url.length > 5 && !url.includes('placeholder') && isValidImageUrl(url));
     if (list.length > 1) {
       return list;
@@ -110,8 +127,9 @@ export function getTourPhotosList(imageUrl?: string, tourId?: number, location?:
   for (const entry of DESTINATION_PHOTOS_MAP) {
     if (entry.keywords.some(k => searchTarget.includes(k))) {
       // If a custom primary image was given, put it first, then append other place photos
-      if (imageUrl && imageUrl.trim() && isValidImageUrl(imageUrl.trim())) {
-        const unique = [imageUrl.trim(), ...entry.photos.filter(p => p !== imageUrl.trim())];
+      const firstCustom = normalizeMediaUrl(imageUrl?.split(',')[0]);
+      if (firstCustom && isValidImageUrl(firstCustom)) {
+        const unique = [firstCustom, ...entry.photos.filter(p => p !== firstCustom)];
         return unique;
       }
       return entry.photos;
@@ -132,21 +150,27 @@ export function getTourPhotosList(imageUrl?: string, tourId?: number, location?:
     return DESTINATION_PHOTOS_MAP[0].photos;
   }
 
-  // Generic fallback with multiple diverse high-quality travel spot photos
-  if (imageUrl && imageUrl.trim() && isValidImageUrl(imageUrl.trim())) {
+  // Generic fallback with multiple diverse local/DB travel spot photos
+  const firstCustom = normalizeMediaUrl(imageUrl?.split(',')[0]);
+  if (firstCustom && isValidImageUrl(firstCustom)) {
     return [
-      imageUrl.trim(),
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80',
-      'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80',
-      'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=80'
+      firstCustom,
+      '/uploads/praia_aguas_cristalinas.jpg',
+      '/uploads/trilha_montanha.jpg',
+      '/uploads/mercado_publico_arquitetura.jpg'
     ];
   }
 
   return [
-    'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop'
+    '/uploads/florianopolis_centro_historico.jpg',
+    '/uploads/florianopolis_ponte_hercilio.jpg',
+    '/uploads/praia_aguas_cristalinas.jpg'
   ];
+}
+
+export function getPrimaryTourPhoto(imageUrl?: string, tourId?: number, location?: string, title?: string): string {
+  const photos = getTourPhotosList(imageUrl, tourId, location, title);
+  return photos[0] || DEFAULT_TOUR_FALLBACK_PHOTO;
 }
 
 export function TourCoverCarousel({
@@ -161,9 +185,13 @@ export function TourCoverCarousel({
   const [imgErrorIndex, setImgErrorIndex] = useState<Record<number, boolean>>({});
   const touchStartXRef = useRef<number | null>(null);
 
-  const safePhotos = photos && photos.length > 0 
-    ? photos 
-    : ['https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80'];
+  const normalizedPhotos = (photos || [])
+    .map((p) => normalizeMediaUrl(p))
+    .filter((p) => p && isValidImageUrl(p));
+
+  const safePhotos = normalizedPhotos.length > 0
+    ? normalizedPhotos
+    : [DEFAULT_TOUR_FALLBACK_PHOTO];
 
   const hasMultiple = safePhotos.length > 1;
 
@@ -203,7 +231,7 @@ export function TourCoverCarousel({
   };
 
   const currentPhotoSrc = imgErrorIndex[currentIndex]
-    ? 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80'
+    ? DEFAULT_TOUR_FALLBACK_PHOTO
     : safePhotos[currentIndex];
 
   return (
@@ -294,10 +322,11 @@ export function TourCoverCarousel({
               title={`Ver foto ${idx + 1}`}
             >
               <img 
-                src={thumb} 
+                src={imgErrorIndex[idx] ? DEFAULT_TOUR_FALLBACK_PHOTO : thumb} 
                 alt="" 
                 className="w-full h-full object-cover" 
                 referrerPolicy="no-referrer"
+                onError={() => setImgErrorIndex(prev => ({ ...prev, [idx]: true }))}
               />
             </button>
           ))}

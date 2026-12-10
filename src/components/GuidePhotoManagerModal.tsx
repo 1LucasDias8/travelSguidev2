@@ -29,27 +29,27 @@ interface GuidePhotoManagerModalProps {
 const REGIONAL_PRESETS = [
   {
     title: "Ponte Hercílio Luz Iluminada",
-    url: "https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/florianopolis_ponte_hercilio.jpg"
   },
   {
     title: "Centro Histórico & Praça XV",
-    url: "https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/florianopolis_centro_historico.jpg"
   },
   {
     title: "Ilha do Campeche / Praia",
-    url: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/praia_aguas_cristalinas.jpg"
   },
   {
     title: "Mercado Público de Florianópolis",
-    url: "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/mercado_publico_arquitetura.jpg"
   },
   {
     title: "Morro do Macaco / Mirante",
-    url: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/trilha_montanha.jpg"
   },
   {
     title: "Passeio de Escuna & Náutica",
-    url: "https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/lagoa_barco_passeio.jpg"
   }
 ];
 

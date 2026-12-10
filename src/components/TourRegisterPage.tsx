@@ -112,32 +112,32 @@ const PLACE_PHOTO_SUGGESTIONS = [
   {
     category: 'Florianópolis, SC',
     title: 'Ponte Hercílio Luz Iluminada',
-    url: 'https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/florianopolis_ponte_hercilio.jpg',
   },
   {
     category: 'Centro Histórico',
     title: 'Praça XV & Arquitetura Colonial',
-    url: 'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/florianopolis_centro_historico.jpg',
   },
   {
     category: 'Litoral Brasileiro',
     title: 'Praia de Águas Cristalinas',
-    url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/praia_aguas_cristalinas.jpg',
   },
   {
     category: 'Serra & Mirantes',
     title: 'Trilha e Mirante Panorâmico',
-    url: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/trilha_montanha.jpg',
   },
   {
     category: 'Náutica & Escuna',
     title: 'Passeio Marítimo e Baía',
-    url: 'https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/lagoa_barco_passeio.jpg',
   },
   {
     category: 'Gastronomia Local',
     title: 'Mercado Público e Cultura',
-    url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/mercado_publico_arquitetura.jpg',
   },
 ];
 

@@ -61,7 +61,13 @@ import { QRCodeSVG } from 'qrcode.react';
 import { LanguageProvider, useLanguage } from './i18n/languages';
 import { LanguageSelectorModal } from './components/LanguageSelectorModal';
 import { TourDetailModal, TourItineraryDetails } from './components/TourDetailModal';
-import { TourCoverCarousel, getTourPhotosList } from './components/TourCoverCarousel';
+import {
+  TourCoverCarousel,
+  getTourPhotosList,
+  getPrimaryTourPhoto,
+  normalizeMediaUrl,
+  DEFAULT_TOUR_FALLBACK_PHOTO,
+} from './components/TourCoverCarousel';
 import { ChatDrawer } from './components/ChatDrawer';
 import { GuidePhotoManagerModal } from './components/GuidePhotoManagerModal';
 import { TourRegisterPage } from './components/TourRegisterPage';
@@ -134,6 +140,7 @@ interface Booking {
   traveler_id: number;
   tour_title: string;
   tour_location: string;
+  tour_image_url?: string;
   traveler_name: string;
   traveler_email?: string;
   guide_name: string;
@@ -532,10 +539,17 @@ const AuthRequiredModal = ({ tour, onClose, onSuccess }: AuthRequiredModalProps)
           {/* Tour Summary Card */}
           <div className="flex items-center gap-3.5 p-3.5 bg-zinc-50 rounded-2xl border border-zinc-100">
             <img 
-              src={tour.image_url || `https://picsum.photos/seed/${tour.id}/200/200`} 
+              src={getPrimaryTourPhoto(tour.image_url, tour.id, tour.location, tour.title)} 
               alt={tour.title}
               className="w-14 h-14 rounded-xl object-cover flex-shrink-0"
               referrerPolicy="no-referrer"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.dataset.fallbackApplied) {
+                  img.dataset.fallbackApplied = '1';
+                  img.src = DEFAULT_TOUR_FALLBACK_PHOTO;
+                }
+              }}
             />
             <div className="flex-1 min-w-0">
               <p className="text-[11px] text-blue-600 font-bold flex items-center gap-1">
@@ -1112,8 +1126,8 @@ const Hero = () => {
   const heroExploreBtn = cms?.hero_explore_btn || t('hero_explore_btn');
   const heroGuideBtn = cms?.hero_guide_btn || t('hero_guide_btn');
   const heroImageUrl =
-    page?.hero_image_url ||
-    'https://images.unsplash.com/photo-1502923466035-21b97aeb9ac4?q=80&w=1000&auto=format&fit=crop';
+    normalizeMediaUrl(page?.hero_image_url) ||
+    '/uploads/hero_home_travel.jpg';
 
   return (
     <div className="relative bg-zinc-50 py-24 overflow-hidden">
@@ -1146,6 +1160,13 @@ const Hero = () => {
           alt="Travel" 
           className="object-cover h-full w-full opacity-20"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            const img = e.currentTarget;
+            if (!img.dataset.fallbackApplied) {
+              img.dataset.fallbackApplied = '1';
+              img.src = '/uploads/hero_home_travel.jpg';
+            }
+          }}
         />
       </div>
     </div>
@@ -1358,7 +1379,7 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
                   email: 'carlos@guia.com',
                   role: 'guide',
                   verification_status: 'verified',
-                  avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'
+                  avatar: '/uploads/avatar_mariana.jpg'
                 };
                 onLogin(demoGuide);
                 navigate('/my-tours');
@@ -1375,7 +1396,7 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
                   name: 'Lucas Dias',
                   email: 'lucas@viajante.com',
                   role: 'traveler',
-                  avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'
+                  avatar: '/uploads/avatar_carlos.jpg'
                 };
                 onLogin(demoTraveler);
                 navigate('/tours');
@@ -3440,10 +3461,17 @@ const MyBookings = ({ user, onOpenChat }: { user: User; onOpenChat?: (contact: a
                 <div className="flex items-start sm:items-center gap-5 w-full lg:w-auto">
                   <div className="w-20 h-20 rounded-2xl overflow-hidden bg-zinc-100 flex-shrink-0 shadow-xs">
                     <img 
-                      src={`https://picsum.photos/seed/${booking.tour_id}/200/200`} 
-                      alt="" 
+                      src={getPrimaryTourPhoto(booking.tour_image_url, booking.tour_id, booking.tour_location, booking.tour_title)} 
+                      alt={booking.tour_title} 
                       className="w-full h-full object-cover" 
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        if (!img.dataset.fallbackApplied) {
+                          img.dataset.fallbackApplied = '1';
+                          img.src = DEFAULT_TOUR_FALLBACK_PHOTO;
+                        }
+                      }}
                     />
                   </div>
                   <div className="space-y-1">
@@ -3662,62 +3690,62 @@ const PRESET_PHOTOS = [
   {
     category: "Florianópolis, SC",
     title: "Ponte Hercílio Luz Iluminada",
-    url: "https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/florianopolis_ponte_hercilio.jpg"
   },
   {
     category: "Florianópolis, SC",
     title: "Centro Histórico & Praça XV",
-    url: "https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/florianopolis_centro_historico.jpg"
   },
   {
     category: "Florianópolis, SC",
     title: "Mercado Público de Florianópolis",
-    url: "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/mercado_publico_arquitetura.jpg"
   },
   {
     category: "Florianópolis, SC",
     title: "Ilha do Campeche / Praia Paradisíaca",
-    url: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/praia_aguas_cristalinas.jpg"
   },
   {
     category: "Litoral Catarinense",
     title: "Morro do Macaco / Mirante & Trilha",
-    url: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/trilha_montanha.jpg"
   },
   {
     category: "Litoral Catarinense",
     title: "Balneário Camboriú / Orla Central",
-    url: "https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/balneario_camboriu_orla.jpg"
   },
   {
     category: "Litoral Catarinense",
     title: "Passeio de Escuna & Náutica",
-    url: "https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/lagoa_barco_passeio.jpg"
   },
   {
     category: "Serra & Ecoturismo",
     title: "Cachoeiras & Ecoturismo",
-    url: "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/cachoeira_natureza.jpg"
   },
   {
     category: "Serra & Ecoturismo",
     title: "Serra Catarinense & Mirantes",
-    url: "https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?auto=format&fit=crop&w=1200&q=80"
+    url: "/uploads/serra_por_do_sol.jpg"
   },
   {
     category: "Serra & Ecoturismo",
     title: "Pedra do Baú / Montanhismo",
-    url: "https://images.unsplash.com/photo-1580619305218-8423a7ef79b4?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/pedra_bau_pico.jpg"
   },
   {
     category: "Destinos Históricos",
     title: "Centro Histórico & Arquitetura Colonial",
-    url: "https://images.unsplash.com/photo-1483729558449-99ef09a8c325?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/rio_cristo_vista.jpg"
   },
   {
     category: "Destinos Históricos",
     title: "Pelourinho & Patrimônio Cultural",
-    url: "https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop"
+    url: "/uploads/salvador_pelourinho.jpg"
   }
 ];
 
@@ -8100,8 +8128,8 @@ const About = () => {
   const c = page?.content || {};
   const title = page?.title || 'Sobre Nós';
   const heroUrl =
-    page?.hero_image_url ||
-    'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1000&auto=format&fit=crop';
+    normalizeMediaUrl(page?.hero_image_url) ||
+    '/uploads/florianopolis_centro_historico.jpg';
   const lead =
     c.lead ||
     'Nossa empresa nasceu com o propósito de transformar a forma como viajantes descobrem destinos e se conectam com guias locais em Santa Catarina.';
@@ -8132,6 +8160,13 @@ const About = () => {
           alt={title}
           className="w-full h-full object-cover"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            const img = e.currentTarget;
+            if (!img.dataset.fallbackApplied) {
+              img.dataset.fallbackApplied = '1';
+              img.src = '/uploads/florianopolis_centro_historico.jpg';
+            }
+          }}
         />
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
           <motion.h2 

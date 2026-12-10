@@ -125,35 +125,35 @@ interface TourDetailModalProps {
 const REGIONAL_PHOTO_PRESETS = [
   {
     title: 'Ponte Hercílio Luz Iluminada (Florianópolis)',
-    url: 'https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/florianopolis_ponte_hercilio.jpg',
   },
   {
     title: 'Centro Histórico & Praça XV (Floripa)',
-    url: 'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/florianopolis_centro_historico.jpg',
   },
   {
     title: 'Ilha do Campeche & Águas Cristalinas',
-    url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/praia_aguas_cristalinas.jpg',
   },
   {
     title: 'Mercado Público de Florianópolis',
-    url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/mercado_publico_arquitetura.jpg',
   },
   {
     title: 'Morro do Macaco & Mirante Natural',
-    url: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/trilha_montanha.jpg',
   },
   {
     title: 'Passeio de Barco & Escuna',
-    url: 'https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1200&q=80',
+    url: '/uploads/lagoa_barco_passeio.jpg',
   },
   {
     title: 'Vila Germânica & Oktoberfest (Blumenau)',
-    url: 'https://images.unsplash.com/photo-1513635269975-59663e0ac1ad?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/centro_historico_colonial.jpg',
   },
   {
     title: 'Serra do Rio do Rastro (Urubici)',
-    url: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=1200&auto=format&fit=crop',
+    url: '/uploads/rio_baia_montanhas.jpg',
   },
 ];
 

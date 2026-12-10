@@ -324,10 +324,10 @@ async function initDatabase(retries = 3) {
       await client.query(`
         INSERT INTO tours (guide_id, title, description, price, location, address, lat, lng, available_dates, image_url)
         VALUES 
-        ($1, 'Tour Hist\xF3rico no Rio', 'Explore as belezas do centro hist\xF3rico do Rio de Janeiro com um guia local credenciado.', 150.00, 'Rio de Janeiro, RJ', 'Pra\xE7a XV de Novembro, s/n - Centro Hist\xF3rico, Rio de Janeiro - RJ, 20010-010', -22.9035, -43.1729, '2026-02-25,2026-02-26,2026-02-27,2026-02-28', 'https://images.unsplash.com/photo-1483729558449-99ef09a8c325?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1516306580123-e6e52b1b7b5f?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=1200&auto=format&fit=crop'),
-        ($1, 'Trilha da Pedra do Ba\xFA', 'Uma aventura incr\xEDvel nas montanhas de S\xE3o Bento do Sapuca\xED com vista deslumbrante.', 220.00, 'S\xE3o Bento do Sapuca\xED, SP', 'Estrada da Pedra do Ba\xFA, s/n - Bairro do Paiol Grande, S\xE3o Bento do Sapuca\xED - SP, 12490-000', -22.6826, -45.6592, '2026-02-25,2026-02-27,2026-03-01', 'https://images.unsplash.com/photo-1580619305218-8423a7ef79b4?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1486870591958-9b9d0d1dda99?q=80&w=1200&auto=format&fit=crop'),
-        ($1, 'Gastronomia em Salvador', 'Descubra os melhores sabores e hist\xF3rias da culin\xE1ria baiana no Pelourinho e Mercado Modelo.', 180.00, 'Salvador, BA', 'Largo do Pelourinho, s/n - Pelourinho, Salvador - BA, 40026-280', -12.9714, -38.5080, '2026-02-26,2026-02-28', 'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1571407970349-bc81e7e96d47?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=1200&auto=format&fit=crop'),
-        ($1, 'Tour Hist\xF3rico em Florian\xF3polis', 'Explore as belezas e hist\xF3rias do centro hist\xF3rico da Ilha da Magia, Mercado P\xFAblico e Pra\xE7a XV com um guia local.', 150.00, 'Florian\xF3polis, SC', 'Pra\xE7a XV de Novembro, Centro Hist\xF3rico, Florian\xF3polis - SC, 88010-400', -27.5973, -48.5496, '2026-02-25,2026-02-26,2026-02-27,2026-02-28,2026-03-01,2026-03-02', 'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1596701062351-8c2c14d1fdd0?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=1200&auto=format&fit=crop,https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=1200&auto=format&fit=crop')
+        ($1, 'Tour Hist\xF3rico no Rio', 'Explore as belezas do centro hist\xF3rico do Rio de Janeiro com um guia local credenciado.', 150.00, 'Rio de Janeiro, RJ', 'Pra\xE7a XV de Novembro, s/n - Centro Hist\xF3rico, Rio de Janeiro - RJ, 20010-010', -22.9035, -43.1729, '2026-02-25,2026-02-26,2026-02-27,2026-02-28', '/uploads/rio_cristo_vista.jpg,/uploads/rio_paco_cidade.jpg,/uploads/rio_baia_montanhas.jpg'),
+        ($1, 'Trilha da Pedra do Ba\xFA', 'Uma aventura incr\xEDvel nas montanhas de S\xE3o Bento do Sapuca\xED com vista deslumbrante.', 220.00, 'S\xE3o Bento do Sapuca\xED, SP', 'Estrada da Pedra do Ba\xFA, s/n - Bairro do Paiol Grande, S\xE3o Bento do Sapuca\xED - SP, 12490-000', -22.6826, -45.6592, '2026-02-25,2026-02-27,2026-03-01', '/uploads/pedra_bau_pico.jpg,/uploads/trilha_montanha.jpg,/uploads/serra_por_do_sol.jpg'),
+        ($1, 'Gastronomia em Salvador', 'Descubra os melhores sabores e hist\xF3rias da culin\xE1ria baiana no Pelourinho e Mercado Modelo.', 180.00, 'Salvador, BA', 'Largo do Pelourinho, s/n - Pelourinho, Salvador - BA, 40026-280', -12.9714, -38.5080, '2026-02-26,2026-02-28', '/uploads/salvador_pelourinho.jpg,/uploads/salvador_baia_elevador.jpg,/uploads/culinaria_baiana.jpg'),
+        ($1, 'Tour Hist\xF3rico em Florian\xF3polis', 'Explore as belezas e hist\xF3rias do centro hist\xF3rico da Ilha da Magia, Mercado P\xFAblico e Pra\xE7a XV com um guia local.', 150.00, 'Florian\xF3polis, SC', 'Pra\xE7a XV de Novembro, Centro Hist\xF3rico, Florian\xF3polis - SC, 88010-400', -27.5973, -48.5496, '2026-02-25,2026-02-26,2026-02-27,2026-02-28,2026-03-01,2026-03-02', '/uploads/florianopolis_centro_historico.jpg,/uploads/florianopolis_ponte_hercilio.jpg,/uploads/mercado_publico_arquitetura.jpg,/uploads/praia_aguas_cristalinas.jpg')
       `, [guideId]);
       console.log("Passeios iniciais cadastrados no Neon.");
     }
@@ -338,9 +338,9 @@ async function initDatabase(retries = 3) {
       await client.query(`
         INSERT INTO reviews (tour_id, traveler_id, rating, comment, traveler_name, traveler_avatar, created_at)
         VALUES 
-        ($1, NULL, 5, 'Experi\xEAncia sensacional! O guia Jo\xE3o explicou a hist\xF3ria com muita paix\xE3o e simpatia. Super recomendo!', 'Camila Martins', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '2 days'),
-        ($1, NULL, 5, 'Passeio imperd\xEDvel. Ponto de encontro bem f\xE1cil pelo mapa e tudo muito pontual e seguro!', 'Rafael Nogueira', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '4 days'),
-        ($1, NULL, 4, 'Muito bom conhecer os detalhes do patrim\xF4nio hist\xF3rico local e a culin\xE1ria colonial. Vale muito a pena!', 'Fernanda Souza', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=120&auto=format&fit=crop&q=80', NOW() - INTERVAL '6 days')
+        ($1, NULL, 5, 'Experi\xEAncia sensacional! O guia Jo\xE3o explicou a hist\xF3ria com muita paix\xE3o e simpatia. Super recomendo!', 'Camila Martins', '/uploads/avatar_camila.jpg', NOW() - INTERVAL '2 days'),
+        ($1, NULL, 5, 'Passeio imperd\xEDvel. Ponto de encontro bem f\xE1cil pelo mapa e tudo muito pontual e seguro!', 'Rafael Nogueira', '/uploads/avatar_rafael.jpg', NOW() - INTERVAL '4 days'),
+        ($1, NULL, 4, 'Muito bom conhecer os detalhes do patrim\xF4nio hist\xF3rico local e a culin\xE1ria colonial. Vale muito a pena!', 'Fernanda Souza', '/uploads/avatar_fernanda.jpg', NOW() - INTERVAL '6 days')
       `, [tourId]);
     }
     const defaultPages = [
@@ -348,7 +348,7 @@ async function initDatabase(retries = 3) {
         slug: "home",
         title: "Descubra o mundo com guias locais",
         subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a de explorar novos destinos com quem realmente conhece cada canto.",
-        hero_image_url: "https://images.unsplash.com/photo-1502923466035-21b97aeb9ac4?q=80&w=1000&auto=format&fit=crop",
+        hero_image_url: "/uploads/hero_home_travel.jpg",
         content_json: JSON.stringify({
           hero_title_1: "Descubra o mundo com",
           hero_title_highlight: "guias locais",
@@ -375,7 +375,7 @@ async function initDatabase(retries = 3) {
         slug: "about",
         title: "Sobre N\xF3s",
         subtitle: "Transformando a forma como viajantes descobrem destinos e se conectam com guias locais.",
-        hero_image_url: "https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1000&auto=format&fit=crop",
+        hero_image_url: "/uploads/florianopolis_centro_historico.jpg",
         content_json: JSON.stringify({
           lead: "Nossa empresa nasceu com o prop\xF3sito de transformar a forma como viajantes descobrem destinos e se conectam com guias locais em Santa Catarina.",
           paragraphs: [
@@ -453,6 +453,49 @@ async function initDatabase(retries = 3) {
         [pg2.slug, pg2.title, pg2.subtitle, pg2.hero_image_url, pg2.content_json]
       );
     }
+    const mediaSeedDirs = [
+      path.join(projectRoot, "public", "uploads"),
+      path.join(projectRoot, "dist", "uploads")
+    ];
+    for (const dir of mediaSeedDirs) {
+      if (fs.existsSync(dir)) {
+        const files = fs.readdirSync(dir);
+        for (const fname of files) {
+          if (!/\.(png|jpe?g|webp|gif)$/i.test(fname)) continue;
+          try {
+            const buf = fs.readFileSync(path.join(dir, fname));
+            const ext = path.extname(fname).toLowerCase();
+            const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : ext === ".gif" ? "image/gif" : "image/jpeg";
+            await client.query(
+              `INSERT INTO uploaded_media (filename, mime_type, data, size_bytes)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (filename) DO NOTHING`,
+              [fname, mime, buf, buf.length]
+            );
+          } catch (mediaErr) {
+            console.warn("Aviso ao registrar m\xEDdia padr\xE3o no banco:", fname, mediaErr);
+          }
+        }
+        break;
+      }
+    }
+    await client.query(`
+      UPDATE site_pages
+      SET hero_image_url = '/uploads/hero_home_travel.jpg'
+      WHERE hero_image_url LIKE '%photo-1502923466035-21b97aeb9ac4%';
+
+      UPDATE site_pages
+      SET hero_image_url = '/uploads/florianopolis_centro_historico.jpg'
+      WHERE hero_image_url LIKE '%photo-1578002573559-689b0bb4343a%';
+
+      UPDATE tours
+      SET image_url = REPLACE(image_url, 'https://images.unsplash.com/photo-1578002573559-689b0bb4343a?q=80&w=1200&auto=format&fit=crop', '/uploads/florianopolis_centro_historico.jpg')
+      WHERE image_url LIKE '%photo-1578002573559-689b0bb4343a%';
+
+      UPDATE tours
+      SET image_url = REPLACE(image_url, 'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop', '/uploads/salvador_pelourinho.jpg')
+      WHERE image_url LIKE '%photo-1599408162165-01a2944579bb%';
+    `);
     await client.query(`
       SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 1), true);
       SELECT setval(pg_get_serial_sequence('tours', 'id'), COALESCE((SELECT MAX(id) FROM tours), 1), true);
@@ -478,6 +521,8 @@ async function createApp() {
   });
   const app = express();
   const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(projectRoot, "uploads");
+  const publicUploadsDir = path.join(projectRoot, "public", "uploads");
+  const distUploadsDir = path.join(projectRoot, "dist", "uploads");
   try {
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
@@ -485,8 +530,8 @@ async function createApp() {
   } catch (fsErr) {
     console.warn("Aviso: diret\xF3rio local de uploads indispon\xEDvel (usando banco Neon):", fsErr);
   }
-  app.use(["/api", "/uploads"], async (req, res, next) => {
-    if (req.path === "/health" && req.baseUrl === "/api") {
+  app.use("/api", async (req, res, next) => {
+    if (req.path === "/health") {
       return next();
     }
     try {
@@ -498,24 +543,33 @@ async function createApp() {
     }
   });
   app.get("/uploads/:filename", async (req, res, next) => {
-    try {
-      const { filename } = req.params;
-      const result = await pool.query(
-        "SELECT mime_type, data FROM uploaded_media WHERE filename = $1",
-        [filename]
-      );
-      if (result.rows.length > 0) {
-        const media = result.rows[0];
-        res.setHeader("Content-Type", media.mime_type || "image/jpeg");
-        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-        return res.send(media.data);
+    const { filename } = req.params;
+    if (isDatabaseConfigured) {
+      try {
+        await ensureDatabaseInitialized().catch(() => void 0);
+        const result = await pool.query(
+          "SELECT mime_type, data FROM uploaded_media WHERE filename = $1",
+          [filename]
+        );
+        if (result.rows.length > 0) {
+          const media = result.rows[0];
+          res.setHeader("Content-Type", media.mime_type || "image/jpeg");
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          return res.send(media.data);
+        }
+      } catch (err) {
+        console.error("Erro ao servir m\xEDdia do banco Neon (tentando fallback est\xE1tico):", err);
       }
-    } catch (err) {
-      console.error("Erro ao servir m\xEDdia do banco Neon:", err);
     }
     next();
   });
-  app.use("/uploads", express.static(uploadsDir));
+  app.use("/uploads", express.static(uploadsDir, { maxAge: "365d" }));
+  if (fs.existsSync(publicUploadsDir)) {
+    app.use("/uploads", express.static(publicUploadsDir, { maxAge: "365d" }));
+  }
+  if (fs.existsSync(distUploadsDir)) {
+    app.use("/uploads", express.static(distUploadsDir, { maxAge: "365d" }));
+  }
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
   app.get("/api/health", async (req, res) => {
@@ -1506,7 +1560,7 @@ async function createApp() {
       if (!guide_id || !title || !price || !location) {
         return res.status(400).json({ error: "T\xEDtulo, pre\xE7o, localiza\xE7\xE3o e guia s\xE3o obrigat\xF3rios." });
       }
-      const defaultImg = image_url && image_url.trim() !== "" ? image_url.trim() : `https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80`;
+      const defaultImg = image_url && image_url.trim() !== "" ? image_url.trim() : `/uploads/praia_aguas_cristalinas.jpg`;
       const tourAddress = address && address.trim() !== "" ? address.trim() : location;
       const tourLat = lat !== void 0 && lat !== null && lat !== "" ? Number(lat) : null;
       const tourLng = lng !== void 0 && lng !== null && lng !== "" ? Number(lng) : null;
@@ -1802,6 +1856,7 @@ async function createApp() {
           bookings.*, 
           tours.title as tour_title, 
           tours.location as tour_location,
+          tours.image_url as tour_image_url,
           traveler.name as traveler_name, 
           traveler.email as traveler_email,
           guide.name as guide_name,
@@ -1840,6 +1895,7 @@ async function createApp() {
         bookings.*, 
         tours.title as tour_title, 
         tours.location as tour_location,
+        tours.image_url as tour_image_url,
         traveler.name as traveler_name, 
         traveler.email as traveler_email,
         guide.name as guide_name,
@@ -1868,6 +1924,7 @@ async function createApp() {
           bookings.*, 
           tours.title as tour_title, 
           tours.location as tour_location,
+          tours.image_url as tour_image_url,
           traveler.name as traveler_name, 
           traveler.email as traveler_email,
           guide.name as guide_name,
