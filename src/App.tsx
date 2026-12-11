@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { BrowserRouter as Router, Routes, Route, Link, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { 
   MapPin, 
   Search, 
@@ -18,11 +18,8 @@ import {
   Star,
   CheckCircle2,
   Lock,
-  ArrowUpDown,
-  TrendingUp,
   Users,
   Award,
-  BarChart3,
   Mail,
   Phone,
   MessageCircle,
@@ -36,16 +33,11 @@ import {
   Trash2,
   Edit3,
   Eye,
-  EyeOff,
-  KeyRound,
   Tag,
   AlertCircle,
   DollarSign,
   Check,
   Image as ImageIcon,
-  Layers,
-  HelpCircle,
-  Share2,
   Navigation,
   MessageSquare,
   Camera,
@@ -53,7 +45,6 @@ import {
   Wallet,
   ExternalLink,
   Receipt,
-  Server,
   HardDrive
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -71,15 +62,6 @@ import {
 import { ChatDrawer } from './components/ChatDrawer';
 import { GuidePhotoManagerModal } from './components/GuidePhotoManagerModal';
 import { TourRegisterPage } from './components/TourRegisterPage';
-import { AdminEmailSmtpManager } from './components/AdminEmailSmtpManager';
-import {
-  AdminUsersManager,
-  AdminMessagesManager,
-  AdminMediaManager,
-  AdminPagesManager,
-} from './components/AdminExtraCrudPanels';
-import { AdminLoginPage } from './components/AdminLoginPage';
-import { AdminAccessGate, GateAdminSessionPayload } from './components/AdminAccessGate';
 import { FacebookAuthButton, FacebookIcon } from './components/FacebookAuthButton';
 import { UserProfileModal } from './components/UserProfileModal';
 import { GoogleWorkspaceHub } from './components/GoogleWorkspaceHub';
@@ -89,7 +71,7 @@ interface User {
   id: number;
   name: string;
   email: string;
-  role: 'traveler' | 'guide' | 'admin';
+  role: 'traveler' | 'guide';
   is_verified?: number;
   verification_status?: 'none' | 'pending' | 'verified' | 'rejected';
   provider?: 'google' | 'apple' | 'facebook' | 'local';
@@ -814,19 +796,6 @@ const Navbar = ({
                     {t('my_bookings')}
                   </Link>
                 )}
-                {user.role === 'admin' && (
-                  <div className="flex items-center gap-3">
-                    <Link to="/admin" className="text-zinc-600 hover:text-blue-600 font-semibold text-sm transition-colors">
-                      {t('admin_panel')}
-                    </Link>
-                    <Link
-                      to="/admin/smtp"
-                      className="inline-flex items-center gap-1.5 text-blue-700 hover:text-blue-800 font-semibold text-xs px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 transition-colors whitespace-nowrap"
-                    >
-                      <Server className="w-3.5 h-3.5" /> SMTP & Destinatários
-                    </Link>
-                  </div>
-                )}
                 <div className="flex items-center gap-3 pl-2 border-l border-zinc-200">
                   <button
                     type="button"
@@ -1019,16 +988,6 @@ const Navbar = ({
                     <Link to="/my-bookings" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
                       {t('my_bookings')}
                     </Link>
-                  )}
-                  {user.role === 'admin' && (
-                    <div className="space-y-2">
-                      <Link to="/admin" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
-                        {t('admin_panel')}
-                      </Link>
-                      <Link to="/admin/smtp" className="block text-blue-700 font-bold text-sm" onClick={() => setIsOpen(false)}>
-                        Destinatários & SMTP
-                      </Link>
-                    </div>
                   )}
                   <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
                     <button
@@ -1236,12 +1195,12 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
       const data = await res.json();
       const { auth_token, ...cleanUser } = data;
       const userObj = cleanUser as User;
-      if (userObj.role !== role && userObj.role !== 'admin') {
+      if (userObj.role !== role) {
         setLoginError(`Esta conta não está registrada como ${role === 'traveler' ? 'Viajante' : 'Guia'}.`);
         return;
       }
       onLogin(userObj, auth_token);
-      navigate(userObj.role === 'admin' ? '/admin' : '/');
+      navigate('/');
     } else {
       const errData = await res.json().catch(() => ({}));
       setLoginError(errData.error || errData.detail || 'E-mail ou senha incorretos.');
@@ -1421,15 +1380,6 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
           </div>
         )}
 
-        <div className="pt-4 border-t border-zinc-100">
-          <Link
-            to="/admin/login"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-500 hover:text-blue-600 transition-colors"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Acesso restrito · Entrar como Administrador</span>
-          </Link>
-        </div>
       </div>
 
       {socialModalProvider && (
@@ -1446,55 +1396,377 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
 };
 
 
-const RegisterGuide = () => {
-  const [submitted, setSubmitted] = useState(false);
+const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => void }) => {
   const [loading, setLoading] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [editingSummary, setEditingSummary] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmErrorMsg, setConfirmErrorMsg] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     name: '',
     email: '',
+    phone: '',
     city: '',
-    experience: ''
+    pix_key: '',
+    languages: 'Português',
+    specialties: '',
+    experience: '',
+    create_account: true,
+    password: '',
   });
+  const [submissionState, setSubmissionState] = useState<{
+    application: {
+      id: number;
+      name: string;
+      email: string;
+      phone?: string;
+      city: string;
+      pix_key?: string;
+      languages?: string;
+      specialties?: string;
+      experience: string;
+      status: string;
+      confirmed_at?: string | null;
+      created_at?: string;
+    };
+    emailNotification?: EmailNotificationInfo;
+    confirmNotification?: EmailNotificationInfo | null;
+    accountCreated?: boolean;
+    authToken?: string;
+  } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
+    setConfirmErrorMsg(null);
+
+    if (formData.create_account && formData.password.length < 6) {
+      setErrorMsg('A senha da conta de guia deve ter pelo menos 6 caracteres.');
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch('/api/guide-application', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(formData),
       });
-      if (res.ok) {
-        setSubmitted(true);
-      } else {
-        alert('Erro ao enviar candidatura. Tente novamente mais tarde.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Erro ao concluir o cadastro. Verifique os dados informados.');
+        return;
       }
+
+      if (data.user && onLogin) {
+        onLogin(data.user as User, data.auth_token);
+      }
+
+      setSubmissionState({
+        application: data.application,
+        emailNotification: data.email_notification,
+        confirmNotification: null,
+        accountCreated: Boolean(data.user),
+        authToken: data.auth_token,
+      });
     } catch (error) {
       console.error(error);
-      alert('Erro de conexão. Verifique sua internet.');
+      setErrorMsg('Erro de conexão ao enviar o cadastro. Verifique sua internet.');
     } finally {
       setLoading(false);
     }
   };
 
-  if (submitted) {
+  const handleConfirmSubmission = async () => {
+    if (!submissionState) return;
+    setConfirmErrorMsg(null);
+    setConfirming(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (submissionState.authToken) {
+        headers['Authorization'] = `Bearer ${submissionState.authToken}`;
+      }
+      const res = await fetch(`/api/guide-application/${submissionState.application.id}/confirm`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: formData.name,
+          email: submissionState.application.email,
+          phone: formData.phone,
+          city: formData.city,
+          pix_key: formData.pix_key,
+          languages: formData.languages,
+          specialties: formData.specialties,
+          experience: formData.experience,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setConfirmErrorMsg(data.error || 'Não foi possível confirmar os dados agora. Tente novamente.');
+        return;
+      }
+
+      setEditingSummary(false);
+      setSubmissionState((prev) =>
+        prev
+          ? {
+              ...prev,
+              application: data.application || prev.application,
+              confirmNotification: data.email_notification || {
+                sent: true,
+                status: 'sent',
+                message: 'E-mail de confirmação enviado com sucesso.',
+              },
+            }
+          : prev
+      );
+    } catch (error) {
+      console.error(error);
+      setConfirmErrorMsg('Erro de conexão ao enviar a confirmação.');
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  if (submissionState) {
+    const app = submissionState.application;
+    const isConfirmed = Boolean(submissionState.confirmNotification) || app.status === 'confirmed';
+
     return (
-      <div className="max-w-2xl mx-auto px-4 py-20 text-center">
+      <div className="max-w-3xl mx-auto px-4 py-12 sm:py-16">
         <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
+          initial={{ opacity: 0, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="bg-white p-12 rounded-3xl shadow-xl border border-zinc-100 space-y-6"
+          className="bg-white p-7 sm:p-10 rounded-3xl shadow-xl border border-zinc-100 space-y-6"
         >
-          <div className="bg-green-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto">
-            <CheckCircle2 className="text-green-600 w-10 h-10" />
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-zinc-100 pb-6">
+            <div className={`w-16 h-16 rounded-2xl flex items-center justify-center shrink-0 ${
+              isConfirmed ? 'bg-emerald-100 text-emerald-600' : 'bg-blue-50 text-blue-600'
+            }`}>
+              {isConfirmed ? <ShieldCheck className="w-8 h-8" /> : <CheckCircle2 className="w-8 h-8" />}
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2.5 py-0.5 rounded-lg text-xs font-bold border ${
+                  isConfirmed
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                }`}>
+                  {isConfirmed ? 'Confirmação Concluída' : 'Cadastro Registrado #' + app.id}
+                </span>
+                {submissionState.accountCreated && (
+                  <span className="px-2.5 py-0.5 rounded-lg text-xs font-bold bg-zinc-100 text-zinc-700 border border-zinc-200">
+                    Conta de Guia Ativa
+                  </span>
+                )}
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-zinc-900">
+                {isConfirmed
+                  ? 'Dados Confirmados e E-mail Enviado!'
+                  : `Cadastro Concluído, ${app.name.split(' ')[0]}!`}
+              </h2>
+              <p className="text-sm text-zinc-600">
+                {isConfirmed
+                  ? 'Sua confirmação final foi registrada e um e-mail com todos os dados preenchidos nesta página foi enviado.'
+                  : 'Seus dados foram salvos e o e-mail inicial do cadastro já foi disparado. Revise as informações abaixo e clique no botão para enviar a confirmação final.'}
+              </p>
+            </div>
           </div>
-          <h2 className="text-3xl font-bold text-zinc-900">Candidatura Enviada!</h2>
-          <p className="text-zinc-600 text-lg">
-            Obrigado pelo seu interesse, {formData.name.split(' ')[0]}! Recebemos seus dados e nossa equipe entrará em contato em breve através do e-mail {formData.email}.
-          </p>
-          <div className="pt-6">
-            <Link to="/" className="inline-block bg-blue-600 text-white px-8 py-3 rounded-xl font-bold hover:bg-blue-700 transition-all">
+
+          {submissionState.emailNotification && (
+            <div className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-start gap-2.5 ${
+              submissionState.emailNotification.sent
+                ? 'bg-blue-50 border-blue-200 text-blue-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}>
+              <Mail className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">1º Envio — Conclusão do Cadastro</p>
+                <p>{submissionState.emailNotification.message}</p>
+              </div>
+            </div>
+          )}
+
+          {submissionState.confirmNotification && (
+            <div className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-start gap-2.5 ${
+              submissionState.confirmNotification.sent
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}>
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">2º Envio — Confirmação pelo Botão</p>
+                <p>{submissionState.confirmNotification.message}</p>
+              </div>
+            </div>
+          )}
+
+          {confirmErrorMsg && (
+            <div role="alert" className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{confirmErrorMsg}</span>
+            </div>
+          )}
+
+          <div className="bg-zinc-50 rounded-2xl border border-zinc-200 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-zinc-900 uppercase tracking-wider">
+                Dados Informados na Página
+              </h3>
+              {!isConfirmed && (
+                <button
+                  type="button"
+                  onClick={() => setEditingSummary((prev) => !prev)}
+                  className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  {editingSummary ? 'Concluir Edição' : 'Ajustar Antes de Confirmar'}
+                </button>
+              )}
+            </div>
+
+            {editingSummary && !isConfirmed ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Nome Completo</label>
+                  <input
+                    type="text"
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Telefone / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={formData.phone}
+                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Cidade de Atuação</label>
+                  <input
+                    type="text"
+                    value={formData.city}
+                    onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Chave Pix</label>
+                  <input
+                    type="text"
+                    value={formData.pix_key}
+                    onChange={(e) => setFormData({ ...formData, pix_key: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Idiomas</label>
+                  <input
+                    type="text"
+                    value={formData.languages}
+                    onChange={(e) => setFormData({ ...formData, languages: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Especialidades</label>
+                  <input
+                    type="text"
+                    value={formData.specialties}
+                    onChange={(e) => setFormData({ ...formData, specialties: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-zinc-600 mb-1">Sua Experiência (Resumo)</label>
+                  <textarea
+                    rows={3}
+                    value={formData.experience}
+                    onChange={(e) => setFormData({ ...formData, experience: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-white outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Nome Completo</span>
+                  <span className="font-semibold text-zinc-900">{app.name || formData.name}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">E-mail Profissional</span>
+                  <span className="font-medium text-zinc-800">{app.email}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Telefone / WhatsApp</span>
+                  <span className="font-medium text-zinc-800">{app.phone || formData.phone || 'Não informado'}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Cidade de Atuação</span>
+                  <span className="font-semibold text-zinc-900">{app.city || formData.city}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Chave Pix</span>
+                  <span className="font-mono text-xs text-zinc-800">{app.pix_key || formData.pix_key || 'Não informada'}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Idiomas</span>
+                  <span className="font-medium text-zinc-800">{app.languages || formData.languages || 'Não informado'}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80 sm:col-span-2">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400">Especialidades</span>
+                  <span className="font-medium text-zinc-800">{app.specialties || formData.specialties || 'Não informado'}</span>
+                </div>
+                <div className="bg-white p-3 rounded-xl border border-zinc-200/80 sm:col-span-2">
+                  <span className="block text-[11px] font-bold uppercase text-zinc-400 mb-1">Experiência / Apresentação</span>
+                  <p className="text-zinc-700 whitespace-pre-line">{app.experience || formData.experience}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-between gap-3 pt-2">
+            {!isConfirmed ? (
+              <button
+                type="button"
+                disabled={confirming}
+                onClick={handleConfirmSubmission}
+                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-4 rounded-2xl font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {confirming ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Mail className="w-5 h-5" />
+                )}
+                <span>{confirming ? 'Enviando Confirmação...' : 'Confirmar Dados e Enviar E-mail de Confirmação'}</span>
+              </button>
+            ) : (
+              <>
+                {submissionState.accountCreated && (
+                  <Link
+                    to="/cadastrar-passeio"
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all"
+                  >
+                    Cadastrar Primeiro Passeio
+                  </Link>
+                )}
+                <Link
+                  to={submissionState.accountCreated ? '/my-tours' : '/login'}
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all"
+                >
+                  {submissionState.accountCreated ? 'Ir para Área do Guia' : 'Entrar na Plataforma'}
+                </Link>
+              </>
+            )}
+
+            <Link
+              to="/"
+              className="px-6 py-3.5 rounded-2xl border border-zinc-200 text-zinc-700 font-semibold hover:bg-zinc-50 text-center transition-all"
+            >
               Voltar para o Início
             </Link>
           </div>
@@ -1504,74 +1776,154 @@ const RegisterGuide = () => {
   }
 
   return (
-    <div className="max-w-2xl mx-auto px-4 py-20">
+    <div className="max-w-3xl mx-auto px-4 py-14 sm:py-16">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-white p-10 rounded-3xl shadow-xl border border-zinc-100 space-y-8"
+        className="bg-white p-7 sm:p-10 rounded-3xl shadow-xl border border-zinc-100 space-y-8"
       >
-        <div className="text-center space-y-4">
+        <div className="text-center space-y-3">
           <div className="bg-blue-50 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto">
             <Award className="text-blue-600 w-8 h-8" />
           </div>
           <h2 className="text-3xl font-bold text-zinc-900">Torne-se um Guia Parceiro</h2>
-          <p className="text-zinc-600">Compartilhe sua paixão por Santa Catarina e aumente sua renda.</p>
+          <p className="text-zinc-600">
+            Preencha seus dados profissionais para atuar em Santa Catarina. Ao concluir e ao confirmar seus dados, enviaremos uma cópia por e-mail.
+          </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-zinc-700 mb-2">Nome Completo</label>
-              <input 
-                type="text" 
-                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none" 
-                value={formData.name}
-                onChange={(e) => setFormData({...formData, name: e.target.value})}
-                required 
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-zinc-700 mb-2">E-mail Profissional</label>
-              <input 
-                type="email" 
-                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none" 
-                value={formData.email}
-                onChange={(e) => setFormData({...formData, email: e.target.value})}
-                required 
-              />
-            </div>
+        {errorMsg && (
+          <div role="alert" className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
           </div>
-          
-          <div>
-            <label className="block text-sm font-semibold text-zinc-700 mb-2">Cidade de Atuação</label>
-            <input 
-              type="text" 
-              placeholder="Ex: Florianópolis, Bombinhas..." 
-              className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none" 
-              value={formData.city}
-              onChange={(e) => setFormData({...formData, city: e.target.value})}
-              required 
-            />
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Nome Completo *</label>
+              <input
+                type="text"
+                placeholder="Ex: Maria Clara Souza"
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">E-mail Profissional *</label>
+              <input
+                type="email"
+                placeholder="guia@seudominio.com"
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Telefone / WhatsApp</label>
+              <input
+                type="text"
+                placeholder="(48) 99999-9999"
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.phone}
+                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Cidade de Atuação *</label>
+              <input
+                type="text"
+                placeholder="Ex: Florianópolis, Bombinhas..."
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.city}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Chave Pix para Repasses</label>
+              <input
+                type="text"
+                placeholder="CPF, E-mail, Telefone ou Aleatória"
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.pix_key}
+                onChange={(e) => setFormData({ ...formData, pix_key: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Idiomas</label>
+              <input
+                type="text"
+                placeholder="Português, Inglês, Espanhol..."
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.languages}
+                onChange={(e) => setFormData({ ...formData, languages: e.target.value })}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Especialidades</label>
+              <input
+                type="text"
+                placeholder="Ecoturismo, Trilhas, Cultura..."
+                className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                value={formData.specialties}
+                onChange={(e) => setFormData({ ...formData, specialties: e.target.value })}
+              />
+            </div>
           </div>
 
           <div>
-            <label className="block text-sm font-semibold text-zinc-700 mb-2">Sua Experiência (Resumo)</label>
-            <textarea 
-              rows={4} 
-              className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none" 
-              placeholder="Conte-nos um pouco sobre sua trajetória como guia..."
+            <label className="block text-sm font-semibold text-zinc-700 mb-1.5">Sua Experiência (Resumo) *</label>
+            <textarea
+              rows={4}
+              className="w-full px-4 py-3 rounded-xl border border-zinc-200 focus:ring-2 focus:ring-blue-500 outline-none"
+              placeholder="Conte-nos sobre sua trajetória como guia, roteiros que domina e diferenciais..."
               value={formData.experience}
-              onChange={(e) => setFormData({...formData, experience: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, experience: e.target.value })}
               required
             ></textarea>
           </div>
 
-          <button 
-            type="submit" 
+          <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formData.create_account}
+                onChange={(e) => setFormData({ ...formData, create_account: e.target.checked })}
+                className="mt-1 w-4 h-4 rounded border-zinc-300 text-blue-600"
+              />
+              <span className="text-sm font-semibold text-zinc-800">
+                Criar minha conta de Guia Parceiro agora para já acessar o painel
+              </span>
+            </label>
+            {formData.create_account && (
+              <div>
+                <label className="block text-xs font-semibold text-zinc-600 mb-1">
+                  Crie uma senha de acesso (mínimo 6 caracteres) *
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required={formData.create_account}
+                  placeholder="••••••••"
+                  className="w-full px-4 py-2.5 rounded-xl border border-zinc-200 bg-white focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                />
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
             disabled={loading}
-            className="w-full bg-blue-600 text-white py-4 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold hover:bg-blue-700 transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
-            {loading ? 'Enviando...' : 'Enviar Candidatura'}
+            {loading ? 'Concluindo Cadastro e Enviando E-mail...' : 'Concluir Cadastro de Guia Parceiro'}
           </button>
         </form>
 
@@ -1582,7 +1934,7 @@ const RegisterGuide = () => {
         </div>
 
         <p className="text-center text-sm text-zinc-500">
-          Nossa equipe analisará seu perfil e entrará em contato em até 48 horas úteis.
+          Após concluir, você poderá revisar todos os dados preenchidos e clicar no botão de confirmação.
         </p>
       </motion.div>
     </div>
@@ -2748,7 +3100,7 @@ const GuideProfile = ({
     fetchGuide();
   }, [fetchGuide]);
 
-  const isOwnerGuide = user && guide && (user.id === Number(guide.id) || user.role === 'admin');
+  const isOwnerGuide = user && guide && user.id === Number(guide.id);
 
   if (loading) return <div className="text-center py-20">Carregando perfil do guia...</div>;
   if (!guide || guide.error) return <div className="text-center py-20">Guia não encontrado</div>;
@@ -2785,11 +3137,6 @@ const GuideProfile = ({
               {guide.city && (
                 <span className="inline-flex items-center gap-1 font-semibold text-zinc-800">
                   <MapPin className="w-3.5 h-3.5 text-blue-600" /> {guide.city}
-                </span>
-              )}
-              {guide.cadastur && (
-                <span className="inline-flex items-center gap-1 tabular-nums">
-                  <Award className="w-3.5 h-3.5 text-emerald-600" /> Cadastur: {guide.cadastur}
                 </span>
               )}
               {guide.languages && (
@@ -4188,7 +4535,7 @@ const TourFormModal = ({
                 <textarea 
                   required
                   rows={4}
-                  placeholder="Descreva os principais atrativos, o ponto de encontro, o que levar (água, protetor) e o que está incluso (ex: Guia Cadastur, seguro, fotos, colete)..."
+                  placeholder="Descreva os principais atrativos, o ponto de encontro, o que levar (água, protetor) e o que está incluso (ex: guia local, seguro, fotos, colete)..."
                   className="w-full px-4 py-3 rounded-2xl border-2 border-zinc-200 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all resize-none text-sm"
                   value={formData.description}
                   onChange={e => setFormData({ ...formData, description: e.target.value })}
@@ -4656,7 +5003,6 @@ const MyTours = ({
   const [profileAvatar, setProfileAvatar] = useState(user.avatar || '');
   const [profileCity, setProfileCity] = useState(user.city || '');
   const [profilePhone, setProfilePhone] = useState(user.phone || '');
-  const [profileCadastur, setProfileCadastur] = useState(user.cadastur || '');
   const [profilePixKey, setProfilePixKey] = useState(user.pix_key || '');
   const [profileLanguages, setProfileLanguages] = useState(user.languages || 'Português');
   const [profileSpecialties, setProfileSpecialties] = useState(user.specialties || '');
@@ -4723,7 +5069,6 @@ const MyTours = ({
           setProfileAvatar(data.avatar || '');
           setProfileCity(data.city || '');
           setProfilePhone(data.phone || '');
-          setProfileCadastur(data.cadastur || '');
           setProfilePixKey(data.pix_key || '');
           setProfileLanguages(data.languages || 'Português');
           setProfileSpecialties(data.specialties || '');
@@ -4816,7 +5161,6 @@ const MyTours = ({
           avatar: profileAvatar.trim(),
           city: profileCity.trim(),
           phone: profilePhone.trim(),
-          cadastur: profileCadastur.trim(),
           pix_key: profilePixKey.trim(),
           languages: profileLanguages.trim(),
           specialties: profileSpecialties.trim(),
@@ -4859,7 +5203,6 @@ const MyTours = ({
 
   const missingProfileFields = [
     !profilePixKey.trim() && 'Chave Pix',
-    !profileCadastur.trim() && 'Cadastur',
     !profileCity.trim() && 'Cidade',
     !profileBio.trim() && 'Biografia',
   ].filter(Boolean) as string[];
@@ -4883,7 +5226,7 @@ const MyTours = ({
               Painel do Guia · {profileName || user.name}
             </h2>
             <p className="text-zinc-500 text-sm mt-1">
-              Gerencie passeios, reservas recebidas, dados públicos, Cadastur e chave Pix para repasses.
+              Gerencie passeios, reservas recebidas, dados públicos e chave Pix para repasses.
             </p>
           </div>
 
@@ -5461,17 +5804,6 @@ const MyTours = ({
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-zinc-700">Número do Cadastur</label>
-                <input
-                  type="text"
-                  value={profileCadastur}
-                  onChange={(e) => setProfileCadastur(e.target.value)}
-                  placeholder="Ex: 24.098765.10-1"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 focus:border-blue-600 outline-none text-sm tabular-nums"
-                />
-              </div>
-
-              <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-zinc-700">Chave Pix para Recebimento</label>
                 <input
                   type="text"
@@ -5567,2396 +5899,6 @@ const MyTours = ({
           onClose={() => setDeletingTour(null)}
           onConfirm={handleDeleteTour}
         />
-      )}
-    </div>
-  );
-};
-
-type AdminTabId =
-  | 'bookings'
-  | 'verifications'
-  | 'applications'
-  | 'guides'
-  | 'tours'
-  | 'reviews'
-  | 'users'
-  | 'messages'
-  | 'media'
-  | 'pages'
-  | 'emails'
-  | 'smtp_recipients'
-  | 'workspace';
-
-const AdminPanel = ({
-  user,
-  adminToken,
-  onAdminTokenRefreshed,
-  initialTab = 'bookings',
-  gateSource = null,
-  onLockGate,
-}: {
-  user: User;
-  adminToken: string | null;
-  onAdminTokenRefreshed: (token: string) => void;
-  initialTab?: AdminTabId;
-  gateSource?: 'env' | 'database' | 'unclaimed' | null;
-  onLockGate?: () => void;
-}) => {
-  const navigate = useNavigate();
-  const [bookings, setBookings] = useState<Booking[]>([]);
-  const [verifications, setVerifications] = useState<any[]>([]);
-  const [applications, setApplications] = useState<any[]>([]);
-  const [guides, setGuides] = useState<any[]>([]);
-  const [allUsers, setAllUsers] = useState<any[]>([]);
-  const [tours, setTours] = useState<Tour[]>([]);
-  const [reviews, setReviews] = useState<any[]>([]);
-  const [emailLogs, setEmailLogs] = useState<any[]>([]);
-  const [resendingEmailId, setResendingEmailId] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<AdminTabId>(initialTab);
-  const [sortConfig, setSortConfig] = useState<{ key: keyof Booking | 'status_label'; direction: 'asc' | 'desc' } | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [confirmRejectBookingId, setConfirmRejectBookingId] = useState<number | null>(null);
-  const [confirmDeleteBookingId, setConfirmDeleteBookingId] = useState<number | null>(null);
-  const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<number | null>(null);
-  const [confirmDeleteGuideId, setConfirmDeleteGuideId] = useState<number | null>(null);
-  const [confirmDeleteTourId, setConfirmDeleteTourId] = useState<number | null>(null);
-  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<number | null>(null);
-  const [confirmDeleteEmailId, setConfirmDeleteEmailId] = useState<number | null>(null);
-
-  // Edit / Create guide modal state
-  const [editingGuide, setEditingGuide] = useState<any | null>(null);
-  const [isCreatingGuide, setIsCreatingGuide] = useState(false);
-  const [savingGuide, setSavingGuide] = useState(false);
-
-  // Edit / Create booking modal state
-  const [bookingModal, setBookingModal] = useState<{
-    id?: number;
-    tour_id: string;
-    traveler_id: string;
-    amount: string;
-    dependents: string;
-    tour_date: string;
-    tour_time: string;
-    status: string;
-    payment_status: string;
-    receipt_info: string;
-  } | null>(null);
-  const [savingBooking, setSavingBooking] = useState(false);
-
-  // Edit / Create guide application modal state
-  const [applicationModal, setApplicationModal] = useState<{
-    id?: number;
-    name: string;
-    email: string;
-    city: string;
-    experience: string;
-    status: string;
-  } | null>(null);
-  const [savingApplication, setSavingApplication] = useState(false);
-
-  // Edit / Create review modal state
-  const [reviewModal, setReviewModal] = useState<{
-    id?: number;
-    tour_id: string;
-    traveler_id: string;
-    traveler_name: string;
-    traveler_avatar: string;
-    rating: number;
-    comment: string;
-  } | null>(null);
-  const [savingReview, setSavingReview] = useState(false);
-
-  // Restricted-access lock passcode modal state
-  const [isChangeGateModalOpen, setIsChangeGateModalOpen] = useState(false);
-  const [adminConfirmPass, setAdminConfirmPass] = useState('');
-  const [currentGatePass, setCurrentGatePass] = useState('');
-  const [newGatePass, setNewGatePass] = useState('');
-  const [confirmNewGatePass, setConfirmNewGatePass] = useState('');
-  const [showCurrentGatePass, setShowCurrentGatePass] = useState(false);
-  const [showNewGatePass, setShowNewGatePass] = useState(false);
-  const [savingGatePass, setSavingGatePass] = useState(false);
-  const [gateModalError, setGateModalError] = useState<string | null>(null);
-
-  const authHeaders = useCallback(
-    (withJson = false): Record<string, string> => {
-      const h: Record<string, string> = {};
-      if (withJson) h['Content-Type'] = 'application/json';
-      if (adminToken) h['Authorization'] = `Bearer ${adminToken}`;
-      return h;
-    },
-    [adminToken]
-  );
-
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
-
-  const loadAllAdminData = useCallback(() => {
-    const hdr = adminToken ? { headers: { Authorization: `Bearer ${adminToken}` } } : undefined;
-    fetch('/api/admin/bookings', hdr).then(res => res.json()).then(d => Array.isArray(d) && setBookings(d)).catch(() => {});
-    fetch('/api/admin/verifications', hdr).then(res => res.json()).then(d => Array.isArray(d) && setVerifications(d)).catch(() => {});
-    fetch('/api/admin/guide-applications', hdr).then(res => res.json()).then(d => Array.isArray(d) && setApplications(d)).catch(() => {});
-    fetch('/api/admin/guides', hdr).then(res => res.json()).then(d => Array.isArray(d) && setGuides(d)).catch(() => {});
-    fetch('/api/admin/users', hdr).then(res => res.json()).then(d => Array.isArray(d) && setAllUsers(d)).catch(() => {});
-    fetch('/api/tours').then(res => res.json()).then(d => Array.isArray(d) && setTours(d)).catch(() => {});
-    fetch('/api/admin/reviews', hdr).then(res => res.json()).then(d => Array.isArray(d) && setReviews(d)).catch(() => {});
-    fetch('/api/admin/email-logs', hdr).then(res => res.json()).then(d => Array.isArray(d) && setEmailLogs(d)).catch(() => {});
-  }, [adminToken]);
-
-  useEffect(() => {
-    loadAllAdminData();
-  }, [loadAllAdminData]);
-
-  const showBanner = useCallback((type: 'success' | 'error', message: string) => {
-    setFeedback({ type, message });
-    setTimeout(() => setFeedback(null), 5000);
-  }, []);
-
-  const handleAuthorizeBooking = async (bookingId: number) => {
-    try {
-      const res = await fetch(`/api/admin/authorize/${bookingId}`, { method: 'POST', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'authorized', payment_status: 'paid' } : b));
-        loadAllAdminData();
-        const emailNote = data?.email_notification?.message ? ` ${data.email_notification.message}` : '';
-        showBanner('success', `Pagamento aprovado e reserva confirmada no Neon.${emailNote}`);
-      } else {
-        showBanner('error', data?.error || 'Erro ao aprovar pagamento.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro ao aprovar pagamento.');
-    }
-  };
-
-  const handleRejectBooking = async (bookingId: number) => {
-    try {
-      const res = await fetch(`/api/admin/reject/${bookingId}`, { method: 'POST', headers: authHeaders() });
-      if (res.ok) {
-        setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'canceled', payment_status: 'rejected' } : b));
-        setConfirmRejectBookingId(null);
-        showBanner('success', 'Reserva recusada/cancelada com sucesso.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro ao cancelar reserva.');
-    }
-  };
-
-  const handleSaveBookingAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bookingModal) return;
-    setSavingBooking(true);
-    try {
-      const isEdit = Boolean(bookingModal.id);
-      const url = isEdit ? `/api/admin/bookings/${bookingModal.id}` : '/api/admin/bookings';
-      const res = await fetch(url, {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          tour_id: Number(bookingModal.tour_id),
-          traveler_id: Number(bookingModal.traveler_id),
-          amount: Number(bookingModal.amount || 0),
-          dependents: Number(bookingModal.dependents || 0),
-          tour_date: bookingModal.tour_date,
-          tour_time: bookingModal.tour_time,
-          status: bookingModal.status,
-          payment_status: bookingModal.payment_status,
-          receipt_info: bookingModal.receipt_info,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        showBanner('error', data.error || data.detail || 'Erro ao salvar reserva.');
-        return;
-      }
-      setBookingModal(null);
-      loadAllAdminData();
-      const emailNote = data?.email_notification?.message ? ` ${data.email_notification.message}` : '';
-      showBanner('success', `${isEdit ? 'Reserva atualizada com sucesso.' : 'Nova reserva cadastrada com sucesso.'}${emailNote}`);
-    } catch {
-      showBanner('error', 'Erro de conexão ao salvar reserva.');
-    } finally {
-      setSavingBooking(false);
-    }
-  };
-
-  const handleDeleteBookingAdmin = async (bookingId: number) => {
-    try {
-      const res = await fetch(`/api/admin/bookings/${bookingId}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) {
-        setBookings(prev => prev.filter(b => b.id !== bookingId));
-        setConfirmDeleteBookingId(null);
-        showBanner('success', 'Reserva excluída da plataforma.');
-      } else {
-        const d = await res.json().catch(() => ({}));
-        showBanner('error', d.error || d.detail || 'Erro ao excluir reserva.');
-      }
-    } catch {
-      showBanner('error', 'Erro de conexão ao excluir reserva.');
-    }
-  };
-
-  const handleApproveVerification = async (userId: number) => {
-    const res = await fetch('/api/admin/verify/approve', {
-      method: 'POST',
-      headers: authHeaders(true),
-      body: JSON.stringify({ user_id: userId })
-    });
-    if (res.ok) {
-      setVerifications(prev => prev.filter(v => v.id !== userId));
-      setGuides(prev => prev.map(g => g.id === userId ? { ...g, is_verified: 1, verification_status: 'verified' } : g));
-      showBanner('success', 'Selo de verificação aprovado para o guia.');
-    }
-  };
-
-  const handleRejectVerification = async (userId: number) => {
-    const res = await fetch('/api/admin/verify/reject', {
-      method: 'POST',
-      headers: authHeaders(true),
-      body: JSON.stringify({ user_id: userId })
-    });
-    if (res.ok) {
-      setVerifications(prev => prev.filter(v => v.id !== userId));
-      setGuides(prev => prev.map(g => g.id === userId ? { ...g, is_verified: 0, verification_status: 'rejected' } : g));
-      showBanner('success', 'Solicitação de verificação recusada.');
-    }
-  };
-
-  const handleApplicationDecision = async (appId: number, action: 'approve' | 'reject') => {
-    try {
-      const res = await fetch(`/api/admin/guide-applications/${appId}/${action}`, { method: 'POST', headers: authHeaders() });
-      if (res.ok) {
-        const nextStatus = action === 'approve' ? 'approved' : 'rejected';
-        setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: nextStatus } : a));
-        showBanner('success', action === 'approve' ? 'Candidatura aprovada.' : 'Candidatura recusada.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro ao atualizar candidatura.');
-    }
-  };
-
-  const handleSaveApplicationAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!applicationModal) return;
-    setSavingApplication(true);
-    try {
-      const isEdit = Boolean(applicationModal.id);
-      const url = isEdit
-        ? `/api/admin/guide-applications/${applicationModal.id}`
-        : '/api/admin/guide-applications';
-      const res = await fetch(url, {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          name: applicationModal.name,
-          email: applicationModal.email,
-          city: applicationModal.city,
-          experience: applicationModal.experience,
-          status: applicationModal.status,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        showBanner('error', data.error || data.detail || 'Erro ao salvar candidatura.');
-        return;
-      }
-      setApplicationModal(null);
-      loadAllAdminData();
-      showBanner('success', isEdit ? 'Candidatura atualizada.' : 'Candidatura cadastrada.');
-    } catch {
-      showBanner('error', 'Erro de conexão ao salvar candidatura.');
-    } finally {
-      setSavingApplication(false);
-    }
-  };
-
-  const handleDeleteApplicationAdmin = async (appId: number) => {
-    try {
-      const res = await fetch(`/api/admin/guide-applications/${appId}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) {
-        setApplications(prev => prev.filter(a => a.id !== appId));
-        setConfirmDeleteAppId(null);
-        showBanner('success', 'Candidatura removida.');
-      }
-    } catch {
-      showBanner('error', 'Erro ao remover candidatura.');
-    }
-  };
-
-  const handleSaveGuide = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingGuide) return;
-    setSavingGuide(true);
-    try {
-      const url = isCreatingGuide ? '/api/admin/guides' : `/api/admin/guides/${editingGuide.id}`;
-      const res = await fetch(url, {
-        method: isCreatingGuide ? 'POST' : 'PUT',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          name: editingGuide.name,
-          email: editingGuide.email,
-          password: editingGuide.password || undefined,
-          avatar: editingGuide.avatar || '',
-          city: editingGuide.city || '',
-          phone: editingGuide.phone || '',
-          cadastur: editingGuide.cadastur || '',
-          pix_key: editingGuide.pix_key || '',
-          languages: editingGuide.languages || '',
-          specialties: editingGuide.specialties || '',
-          bio: editingGuide.bio || '',
-          is_verified: editingGuide.is_verified ? 1 : 0,
-        })
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        if (isCreatingGuide) {
-          setGuides(prev => [updated, ...prev]);
-        } else {
-          setGuides(prev => prev.map(g => g.id === updated.id ? { ...g, ...updated } : g));
-        }
-        setEditingGuide(null);
-        setIsCreatingGuide(false);
-        loadAllAdminData();
-        window.dispatchEvent(new CustomEvent('tours-updated'));
-        showBanner(
-          'success',
-          isCreatingGuide
-            ? 'Novo guia cadastrado no Neon!'
-            : 'Dados públicos e financeiros do guia atualizados no Neon!'
-        );
-      } else {
-        const err = await res.json().catch(() => ({}));
-        showBanner('error', err.error || err.detail || 'Erro ao salvar guia.');
-      }
-    } catch (err) {
-      console.error(err);
-      showBanner('error', 'Erro de conexão ao salvar guia.');
-    } finally {
-      setSavingGuide(false);
-    }
-  };
-
-  const handleDeleteGuideAdmin = async (guideId: number) => {
-    try {
-      const res = await fetch(`/api/admin/guides/${guideId}`, { method: 'DELETE', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setGuides(prev => prev.filter(g => g.id !== guideId));
-        setConfirmDeleteGuideId(null);
-        loadAllAdminData();
-        window.dispatchEvent(new CustomEvent('tours-updated'));
-        showBanner('success', 'Guia e passeios vinculados removidos.');
-      } else {
-        showBanner('error', data.error || data.detail || 'Erro ao excluir guia.');
-      }
-    } catch {
-      showBanner('error', 'Erro de conexão ao excluir guia.');
-    }
-  };
-
-  const handleDeleteTourAdmin = async (tourId: number) => {
-    try {
-      const res = await fetch(`/api/tours/${tourId}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) {
-        setTours(prev => prev.filter(t => t.id !== tourId));
-        setConfirmDeleteTourId(null);
-        window.dispatchEvent(new CustomEvent('tours-updated'));
-        showBanner('success', 'Passeio removido com sucesso.');
-      } else {
-        const err = await res.json().catch(() => ({}));
-        showBanner('error', err.error || err.detail || 'Erro ao excluir passeio.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro ao excluir passeio.');
-    }
-  };
-
-  const handleSaveReviewAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reviewModal) return;
-    setSavingReview(true);
-    try {
-      const isEdit = Boolean(reviewModal.id);
-      const url = isEdit ? `/api/admin/reviews/${reviewModal.id}` : '/api/admin/reviews';
-      const res = await fetch(url, {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          tour_id: Number(reviewModal.tour_id),
-          traveler_id: reviewModal.traveler_id ? Number(reviewModal.traveler_id) : null,
-          traveler_name: reviewModal.traveler_name,
-          traveler_avatar: reviewModal.traveler_avatar || '',
-          rating: Number(reviewModal.rating),
-          comment: reviewModal.comment,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        showBanner('error', data.error || data.detail || 'Erro ao salvar avaliação.');
-        return;
-      }
-      setReviewModal(null);
-      loadAllAdminData();
-      window.dispatchEvent(new CustomEvent('tours-updated'));
-      showBanner('success', isEdit ? 'Avaliação atualizada.' : 'Avaliação publicada com sucesso.');
-    } catch {
-      showBanner('error', 'Erro de conexão ao salvar avaliação.');
-    } finally {
-      setSavingReview(false);
-    }
-  };
-
-  const handleDeleteReviewAdmin = async (reviewId: number) => {
-    try {
-      const res = await fetch(`/api/admin/reviews/${reviewId}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) {
-        setReviews(prev => prev.filter(r => r.id !== reviewId));
-        setConfirmDeleteReviewId(null);
-        window.dispatchEvent(new CustomEvent('tours-updated'));
-        showBanner('success', 'Avaliação removida da moderação.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro ao remover avaliação.');
-    }
-  };
-
-  const handleResendWelcomeEmail = async (logId: number) => {
-    setResendingEmailId(logId);
-    try {
-      const res = await fetch(`/api/admin/email-logs/${logId}/resend`, { method: 'POST', headers: authHeaders() });
-      const data = await res.json();
-      if (res.ok) {
-        const notif = data.email_notification || data;
-        loadAllAdminData();
-        showBanner(
-          notif.sent ? 'success' : 'error',
-          notif.sent
-            ? `E-mail reenviado com sucesso para ${notif.recipient_email || 'o usuário'}!`
-            : `Não foi possível enviar o e-mail (${notif.status || 'pendente'}). Verifique as credenciais SMTP no servidor.`
-        );
-      } else {
-        showBanner('error', data.error || 'Erro ao tentar reenviar o e-mail.');
-      }
-    } catch (e) {
-      console.error(e);
-      showBanner('error', 'Erro de conexão ao tentar reenviar o e-mail.');
-    } finally {
-      setResendingEmailId(null);
-    }
-  };
-
-  const handleDeleteEmailLogAdmin = async (logId: number) => {
-    try {
-      const res = await fetch(`/api/admin/email-logs/${logId}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) {
-        setEmailLogs(prev => prev.filter(l => l.id !== logId));
-        setConfirmDeleteEmailId(null);
-        showBanner('success', 'Registro de e-mail removido.');
-      }
-    } catch {
-      showBanner('error', 'Erro ao excluir registro de e-mail.');
-    }
-  };
-
-  const handleUpdateGatePasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setGateModalError(null);
-
-    if (newGatePass.length < 4 || newGatePass.length > 128) {
-      setGateModalError('A nova senha do bloqueio deve ter entre 4 e 128 caracteres.');
-      return;
-    }
-    if (newGatePass !== confirmNewGatePass) {
-      setGateModalError('A confirmação da nova senha não coincide.');
-      return;
-    }
-
-    setSavingGatePass(true);
-    try {
-      let tokenToUse = adminToken;
-      if (!tokenToUse) {
-        if (!adminConfirmPass) {
-          setGateModalError('Confirme a senha da sua conta de administrador para autorizar esta alteração.');
-          setSavingGatePass(false);
-          return;
-        }
-        const verifyRes = await fetch('/api/admin/verify-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: user.email, password: adminConfirmPass }),
-        });
-        const verifyData = await verifyRes.json().catch(() => ({}));
-        if (!verifyRes.ok || !verifyData.auth_token) {
-          setGateModalError(verifyData.error || 'Senha da conta de administrador incorreta.');
-          setSavingGatePass(false);
-          return;
-        }
-        tokenToUse = verifyData.auth_token;
-        onAdminTokenRefreshed(verifyData.auth_token);
-      }
-
-      const res = await fetch('/api/admin/access-gate/passcode', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenToUse}`,
-        },
-        body: JSON.stringify({
-          current_passcode: currentGatePass,
-          new_passcode: newGatePass,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setGateModalError(data.error || data.detail || 'Não foi possível alterar a senha do bloqueio.');
-        return;
-      }
-
-      setIsChangeGateModalOpen(false);
-      setAdminConfirmPass('');
-      setCurrentGatePass('');
-      setNewGatePass('');
-      setConfirmNewGatePass('');
-      showBanner('success', data.message || 'Senha do acesso restrito atualizada com sucesso!');
-    } catch {
-      setGateModalError('Erro de conexão ao atualizar a senha do acesso restrito.');
-    } finally {
-      setSavingGatePass(false);
-    }
-  };
-
-  const getStatusLabel = (booking: Booking) => {
-    if (booking.status === 'canceled') return 'Cancelada';
-    if (booking.status === 'authorized') return 'Confirmada';
-    const tourDate = new Date(booking.tour_date || booking.created_at);
-    const now = new Date();
-    if (tourDate > now) return 'Pendente';
-    return 'Ocorrida';
-  };
-
-  const sortedBookings = React.useMemo(() => {
-    const sortableBookings = [...bookings];
-    if (sortConfig !== null) {
-      sortableBookings.sort((a, b) => {
-        const aValue = sortConfig.key === 'status_label' ? getStatusLabel(a) : a[sortConfig.key];
-        const bValue = sortConfig.key === 'status_label' ? getStatusLabel(b) : b[sortConfig.key];
-        if ((aValue ?? '') < (bValue ?? '')) return sortConfig.direction === 'asc' ? -1 : 1;
-        if ((aValue ?? '') > (bValue ?? '')) return sortConfig.direction === 'asc' ? 1 : -1;
-        return 0;
-      });
-    }
-    return sortableBookings;
-  }, [bookings, sortConfig]);
-
-  const requestSort = (key: keyof Booking | 'status_label') => {
-    let direction: 'asc' | 'desc' = 'asc';
-    if (sortConfig && sortConfig.key === key && sortConfig.direction === 'asc') {
-      direction = 'desc';
-    }
-    setSortConfig({ key, direction });
-  };
-
-  const getSortIcon = (key: keyof Booking | 'status_label') => {
-    if (sortConfig?.key !== key) return <ArrowUpDown className="w-4 h-4 opacity-20" />;
-    return sortConfig.direction === 'asc'
-      ? <ArrowUpDown className="w-4 h-4 text-blue-600" />
-      : <ArrowUpDown className="w-4 h-4 text-blue-600 rotate-180" />;
-  };
-
-  const stats = React.useMemo(() => {
-    const totalRevenue = bookings.reduce((acc, b) => acc + b.amount, 0);
-    const totalBookings = bookings.length;
-    const tourCounts: Record<string, number> = {};
-    const guideCounts: Record<string, number> = {};
-    bookings.forEach(b => {
-      tourCounts[b.tour_title] = (tourCounts[b.tour_title] || 0) + 1;
-      guideCounts[b.guide_name] = (guideCounts[b.guide_name] || 0) + 1;
-    });
-    const mostPopularTour = Object.entries(tourCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'N/A';
-    const topGuide = Object.entries(guideCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'N/A';
-    return { totalRevenue, totalBookings, mostPopularTour, topGuide };
-  }, [bookings]);
-
-  return (
-    <div className="bg-zinc-50/70 min-h-screen pb-20">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 space-y-8">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-zinc-200">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-700 mb-1">
-              Painel Administrativo da Plataforma
-            </p>
-            <h2 className="text-3xl font-extrabold text-zinc-900 tracking-tight">
-              Gestão Geral · travelSguide
-            </h2>
-            <p className="text-sm text-zinc-500 mt-1">
-              Controle completo de reservas Pix, verificações, candidaturas, guias, passeios, avaliações, usuários, chat/mensagens, mídia e páginas públicas.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
-            {activeTab === 'smtp_recipients' ? (
-              <Link
-                to="/admin"
-                onClick={() => setActiveTab('bookings')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-semibold whitespace-nowrap transition-colors"
-              >
-                ← Painel Geral
-              </Link>
-            ) : (
-              <Link
-                to="/admin/smtp"
-                onClick={() => setActiveTab('smtp_recipients')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold whitespace-nowrap transition-colors"
-              >
-                <Server className="w-3.5 h-3.5" /> Destinatários & SMTP
-              </Link>
-            )}
-            {gateSource !== 'env' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setGateModalError(null);
-                  setAdminConfirmPass('');
-                  setCurrentGatePass('');
-                  setNewGatePass('');
-                  setConfirmNewGatePass('');
-                  setIsChangeGateModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-zinc-500" /> Senha do Bloqueio
-              </button>
-            )}
-            {onLockGate && (
-              <button
-                type="button"
-                onClick={onLockGate}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5" /> Bloquear Área
-              </button>
-            )}
-            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold whitespace-nowrap">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Admin Verificado
-            </div>
-          </div>
-        </div>
-
-        {feedback && (
-          <div className={`p-4 rounded-xl border text-xs sm:text-sm font-medium flex items-center gap-2 ${
-            feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}>
-            {feedback.type === 'success'
-              ? <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-              : <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />}
-            <span>{feedback.message}</span>
-          </div>
-        )}
-
-        {/* 4-Column Flat KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-zinc-200 space-y-1">
-            <span className="text-xs font-medium text-zinc-500 block">Receita Total</span>
-            <p className="text-2xl sm:text-3xl font-extrabold text-zinc-900 tabular-nums">
-              {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.totalRevenue)}
-            </p>
-          </div>
-          <div className="bg-white p-5 rounded-2xl border border-zinc-200 space-y-1">
-            <span className="text-xs font-medium text-zinc-500 block">Total de Reservas</span>
-            <p className="text-2xl sm:text-3xl font-extrabold text-zinc-900 tabular-nums">{stats.totalBookings}</p>
-          </div>
-          <div className="bg-white p-5 rounded-2xl border border-zinc-200 space-y-1">
-            <span className="text-xs font-medium text-zinc-500 block">Usuários · Guias · Passeios</span>
-            <p className="text-2xl sm:text-3xl font-extrabold text-zinc-900 tabular-nums">
-              {allUsers.length} <span className="text-base font-semibold text-zinc-400">/ {guides.length} · {tours.length}</span>
-            </p>
-          </div>
-          <div className="bg-white p-5 rounded-2xl border border-zinc-200 space-y-1">
-            <span className="text-xs font-medium text-zinc-500 block">Passeio Mais Reservado</span>
-            <p className="text-base sm:text-lg font-bold text-zinc-900 truncate" title={stats.mostPopularTour}>
-              {stats.mostPopularTour}
-            </p>
-            <span className="text-xs text-zinc-500 truncate block">Destaque: {stats.topGuide}</span>
-          </div>
-        </div>
-
-        {/* Segmented Admin Tabs */}
-        <div className="flex overflow-x-auto gap-1.5 p-1 bg-zinc-200/70 rounded-xl w-full">
-          {[
-            { id: 'bookings', label: `Reservas (${bookings.length})` },
-            { id: 'verifications', label: `Verificações (${verifications.length})` },
-            { id: 'applications', label: `Candidaturas (${applications.length})` },
-            { id: 'guides', label: `Guias (${guides.length})` },
-            { id: 'tours', label: `Passeios (${tours.length})` },
-            { id: 'reviews', label: `Avaliações (${reviews.length})` },
-            { id: 'users', label: `Usuários (${allUsers.length})` },
-            { id: 'messages', label: 'Mensagens & Chat' },
-            { id: 'media', label: 'Mídia & Uploads' },
-            { id: 'pages', label: 'Páginas Públicas' },
-            { id: 'emails', label: `E-mails (${emailLogs.length})` },
-            { id: 'smtp_recipients', label: 'Destinatários & SMTP' },
-            { id: 'workspace', label: 'Drive & Gmail' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                const nextTab = tab.id as AdminTabId;
-                setActiveTab(nextTab);
-                if (nextTab === 'smtp_recipients') {
-                  navigate('/admin/smtp', { replace: true });
-                } else if (window.location.pathname !== '/admin') {
-                  navigate('/admin', { replace: true });
-                }
-              }}
-              className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === tab.id ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* TAB 1: RESERVAS */}
-        {activeTab === 'bookings' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Reservas & Pagamentos Pix</h3>
-                <p className="text-xs text-zinc-500">Crie reservas manualmente, aprove comprovantes Pix, edite datas/valores ou exclua registros.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const defaultTour = tours[0];
-                  const defaultTraveler = allUsers.find((u) => u.role === 'traveler') || allUsers[0];
-                  setBookingModal({
-                    tour_id: defaultTour ? String(defaultTour.id) : '',
-                    traveler_id: defaultTraveler ? String(defaultTraveler.id) : '',
-                    amount: defaultTour ? String(defaultTour.price) : '150',
-                    dependents: '0',
-                    tour_date: new Date().toISOString().slice(0, 10),
-                    tour_time: '09:00',
-                    status: 'pending',
-                    payment_status: 'pending_verification',
-                    receipt_info: '',
-                  });
-                }}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" /> Nova Reserva
-              </button>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                    <th className="px-5 py-3.5 font-semibold cursor-pointer hover:bg-zinc-100" onClick={() => requestSort('tour_title')}>
-                      <div className="flex items-center gap-1.5">Passeio {getSortIcon('tour_title')}</div>
-                    </th>
-                    <th className="px-5 py-3.5 font-semibold cursor-pointer hover:bg-zinc-100" onClick={() => requestSort('traveler_name')}>
-                      <div className="flex items-center gap-1.5">Viajante {getSortIcon('traveler_name')}</div>
-                    </th>
-                    <th className="px-5 py-3.5 font-semibold cursor-pointer hover:bg-zinc-100" onClick={() => requestSort('guide_name')}>
-                      <div className="flex items-center gap-1.5">Guia {getSortIcon('guide_name')}</div>
-                    </th>
-                    <th className="px-5 py-3.5 font-semibold cursor-pointer hover:bg-zinc-100" onClick={() => requestSort('amount')}>
-                      <div className="flex items-center gap-1.5">Valor {getSortIcon('amount')}</div>
-                    </th>
-                    <th className="px-5 py-3.5 font-semibold cursor-pointer hover:bg-zinc-100" onClick={() => requestSort('status_label')}>
-                      <div className="flex items-center gap-1.5">Status {getSortIcon('status_label')}</div>
-                    </th>
-                    <th className="px-5 py-3.5 font-semibold text-right">Pagamento Pix / Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {sortedBookings.map(booking => {
-                    const currentStatus = getStatusLabel(booking);
-                    return (
-                      <tr key={booking.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4">
-                          <div className="font-semibold text-zinc-900">{booking.tour_title}</div>
-                          {booking.tour_date && (
-                            <div className="text-xs text-zinc-500 mt-0.5 tabular-nums">
-                              {new Date(booking.tour_date + 'T00:00:00').toLocaleDateString('pt-BR')}
-                              {booking.tour_time ? ` às ${booking.tour_time}` : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="font-medium text-zinc-900">{booking.traveler_name}</div>
-                          <div className="text-xs text-zinc-500 tabular-nums">{booking.dependents} acompanhante(s)</div>
-                          {booking.receipt_info && (
-                            <div className="text-[11px] text-zinc-500 mt-1 truncate max-w-[200px]" title={booking.receipt_info}>
-                              Pix: {booking.receipt_info}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-full overflow-hidden bg-blue-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 border border-zinc-200">
-                              {booking.guide_avatar ? (
-                                <img
-                                  src={booking.guide_avatar}
-                                  alt={booking.guide_name}
-                                  className="w-full h-full object-cover"
-                                  referrerPolicy="no-referrer"
-                                />
-                              ) : (
-                                <span>{(booking.guide_name || 'G').charAt(0).toUpperCase()}</span>
-                              )}
-                            </div>
-                            <span className="text-zinc-700 font-medium">{booking.guide_name}</span>
-                          </div>
-                        </td>
-                        <td className="px-5 py-4 font-bold text-zinc-900 tabular-nums">
-                          {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(booking.amount)}
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="text-xs text-zinc-500">{booking.tour_location}</div>
-                          <span className={`inline-block mt-1 px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
-                            currentStatus === 'Ocorrida' ? 'bg-blue-50 text-blue-700 border-blue-200' :
-                            currentStatus === 'Confirmada' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                            currentStatus === 'Cancelada' ? 'bg-red-50 text-red-700 border-red-200' :
-                            'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}>
-                            {currentStatus}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            {confirmDeleteBookingId === booking.id ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteBookingAdmin(booking.id)}
-                                  className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  Confirmar Exclusão
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteBookingId(null)}
-                                  className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  Voltar
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                {booking.status === 'authorized' ? (
-                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200 whitespace-nowrap">
-                                    <CheckCircle2 className="w-3.5 h-3.5" /> Pago
-                                  </span>
-                                ) : booking.status === 'canceled' ? (
-                                  <span className="text-xs font-semibold text-red-600 px-2">Cancelado</span>
-                                ) : confirmRejectBookingId === booking.id ? (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRejectBooking(booking.id)}
-                                      className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Confirmar Recusa
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmRejectBookingId(null)}
-                                      className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Voltar
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAuthorizeBooking(booking.id)}
-                                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5" /> Aprovar Pix
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmRejectBookingId(booking.id)}
-                                      className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg font-semibold text-xs cursor-pointer"
-                                    >
-                                      Recusar
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setBookingModal({
-                                      id: booking.id,
-                                      tour_id: String(booking.tour_id),
-                                      traveler_id: String(booking.traveler_id),
-                                      amount: String(booking.amount),
-                                      dependents: String(booking.dependents || 0),
-                                      tour_date: booking.tour_date || '',
-                                      tour_time: booking.tour_time || '',
-                                      status: booking.status || 'pending',
-                                      payment_status: booking.payment_status || 'pending_verification',
-                                      receipt_info: booking.receipt_info || '',
-                                    })
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                                  title="Editar Reserva"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" /> Editar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteBookingId(booking.id)}
-                                  className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-red-600 hover:border-red-300 cursor-pointer"
-                                  title="Excluir Reserva"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: VERIFICAÇÕES */}
-        {activeTab === 'verifications' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            {verifications.length === 0 ? (
-              <div className="p-16 text-center space-y-2">
-                <ShieldCheck className="w-10 h-10 text-zinc-300 mx-auto" />
-                <p className="text-sm font-semibold text-zinc-700">Nenhuma solicitação de verificação pendente.</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                      <th className="px-5 py-3.5 font-semibold">Guia</th>
-                      <th className="px-5 py-3.5 font-semibold">E-mail</th>
-                      <th className="px-5 py-3.5 font-semibold">Documentos Enviados</th>
-                      <th className="px-5 py-3.5 font-semibold text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {verifications.map((v) => (
-                      <tr key={v.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4 font-bold text-zinc-900">{v.name}</td>
-                        <td className="px-5 py-4 text-zinc-600">{v.email}</td>
-                        <td className="px-5 py-4">
-                          <div className="max-w-md text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 p-2.5 rounded-lg">
-                            {v.verification_docs}
-                          </div>
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          <div className="inline-flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleApproveVerification(v.id)}
-                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                            >
-                              Aprovar Selo
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRejectVerification(v.id)}
-                              className="bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                            >
-                              Rejeitar
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: CANDIDATURAS DE GUIAS */}
-        {activeTab === 'applications' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Candidaturas Públicas ("Seja um Guia")</h3>
-                <p className="text-xs text-zinc-500">
-                  Solicitações enviadas através do formulário público /register-guide ou cadastradas pelo painel.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setApplicationModal({
-                    name: '',
-                    email: '',
-                    city: '',
-                    experience: '',
-                    status: 'pending',
-                  })
-                }
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" /> Nova Candidatura
-              </button>
-            </div>
-            {applications.length === 0 ? (
-              <div className="p-16 text-center space-y-2">
-                <Users className="w-10 h-10 text-zinc-300 mx-auto" />
-                <p className="text-sm font-semibold text-zinc-700">Nenhuma candidatura de guia registrada.</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                      <th className="px-5 py-3.5 font-semibold">Candidato</th>
-                      <th className="px-5 py-3.5 font-semibold">Cidade</th>
-                      <th className="px-5 py-3.5 font-semibold">Experiência</th>
-                      <th className="px-5 py-3.5 font-semibold">Data</th>
-                      <th className="px-5 py-3.5 font-semibold">Status</th>
-                      <th className="px-5 py-3.5 font-semibold text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {applications.map((app) => (
-                      <tr key={app.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4">
-                          <div className="font-semibold text-zinc-900">{app.name}</div>
-                          <div className="text-xs text-zinc-500">{app.email}</div>
-                        </td>
-                        <td className="px-5 py-4 text-zinc-700">{app.city}</td>
-                        <td className="px-5 py-4 max-w-md">
-                          <p className="text-xs text-zinc-600 line-clamp-3">{app.experience}</p>
-                        </td>
-                        <td className="px-5 py-4 text-xs text-zinc-500 tabular-nums whitespace-nowrap">
-                          {app.created_at ? new Date(app.created_at).toLocaleDateString('pt-BR') : '—'}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span className={`inline-block px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
-                            app.status === 'approved' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                            app.status === 'rejected' ? 'bg-red-50 text-red-700 border-red-200' :
-                            'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}>
-                            {app.status === 'approved' ? 'Aprovada' : app.status === 'rejected' ? 'Recusada' : 'Pendente'}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          {confirmDeleteAppId === app.id ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteApplicationAdmin(app.id)}
-                                className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Confirmar Exclusão
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteAppId(null)}
-                                className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Voltar
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleApplicationDecision(app.id, 'approve')}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Aprovar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleApplicationDecision(app.id, 'reject')}
-                                className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Recusar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setApplicationModal({
-                                    id: app.id,
-                                    name: app.name || '',
-                                    email: app.email || '',
-                                    city: app.city || '',
-                                    experience: app.experience || '',
-                                    status: app.status || 'pending',
-                                  })
-                                }
-                                className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" /> Editar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteAppId(app.id)}
-                                className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-red-600 hover:border-red-300 cursor-pointer"
-                                title="Excluir Candidatura"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 4: GUIAS CADASTRADOS */}
-        {activeTab === 'guides' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Guias Credenciados & Dados Públicos</h3>
-                <p className="text-xs text-zinc-500">
-                  Cadastre novos guias ou gerencie Cadastur, chave Pix, cidade, idiomas, especialidades, biografia e selo de verificação.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsCreatingGuide(true);
-                  setEditingGuide({
-                    name: '',
-                    email: '',
-                    password: '',
-                    city: '',
-                    phone: '',
-                    cadastur: '',
-                    pix_key: '',
-                    avatar: '',
-                    languages: 'Português',
-                    specialties: '',
-                    bio: '',
-                    is_verified: 1,
-                  });
-                }}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" /> Novo Guia
-              </button>
-            </div>
-            {guides.length === 0 ? (
-              <div className="p-16 text-center text-sm text-zinc-500">Nenhum guia cadastrado.</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                      <th className="px-5 py-3.5 font-semibold">Guia</th>
-                      <th className="px-5 py-3.5 font-semibold">Cidade · Cadastur</th>
-                      <th className="px-5 py-3.5 font-semibold">Chave Pix</th>
-                      <th className="px-5 py-3.5 font-semibold">Passeios</th>
-                      <th className="px-5 py-3.5 font-semibold">Selo</th>
-                      <th className="px-5 py-3.5 font-semibold text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {guides.map((g) => (
-                      <tr key={g.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-full overflow-hidden bg-blue-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 border border-zinc-200">
-                              {g.avatar ? (
-                                <img src={g.avatar} alt={g.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                              ) : (
-                                <span>{(g.name || 'G').charAt(0).toUpperCase()}</span>
-                              )}
-                            </div>
-                            <div>
-                              <div className="font-semibold text-zinc-900">{g.name}</div>
-                              <div className="text-xs text-zinc-500">{g.email}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="text-zinc-800 font-medium">{g.city || 'Não informada'}</div>
-                          <div className="text-xs text-zinc-500 tabular-nums">Cadastur: {g.cadastur || '—'}</div>
-                        </td>
-                        <td className="px-5 py-4 font-mono text-xs text-zinc-700">{g.pix_key || 'Não configurada'}</td>
-                        <td className="px-5 py-4 tabular-nums text-xs text-zinc-700">
-                          {g.tours_count || 0} passeio(s) · {g.reviews_count || 0} aval.
-                        </td>
-                        <td className="px-5 py-4">
-                          <span className={`inline-block px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
-                            g.is_verified === 1
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-zinc-100 text-zinc-600 border-zinc-200'
-                          }`}>
-                            {g.is_verified === 1 ? 'Verificado' : 'Não verificado'}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          {confirmDeleteGuideId === g.id ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteGuideAdmin(g.id)}
-                                className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Confirmar Exclusão
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteGuideId(null)}
-                                className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Voltar
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-2">
-                              <Link
-                                to={`/guide/${g.id}`}
-                                className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
-                              >
-                                Perfil
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setIsCreatingGuide(false);
-                                  setEditingGuide({ ...g });
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" /> Editar Guia
-                              </button>
-                              {Number(g.id) !== Number(user.id) && (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteGuideId(g.id)}
-                                  className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-red-600 hover:border-red-300 cursor-pointer"
-                                  title="Excluir Guia"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 5: TODOS OS PASSEIOS */}
-        {activeTab === 'tours' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Catálogo Completo de Passeios</h3>
-                <p className="text-xs text-zinc-500">
-                  Cadastre novos passeios atribuindo ao guia responsável, edite roteiro/fotos/rotas ou remova passeios.
-                </p>
-              </div>
-              <Link
-                to="/cadastrar-passeio"
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" /> Novo Passeio
-              </Link>
-            </div>
-            {tours.length === 0 ? (
-              <div className="p-16 text-center text-sm text-zinc-500">Nenhum passeio cadastrado.</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                      <th className="px-5 py-3.5 font-semibold">Passeio</th>
-                      <th className="px-5 py-3.5 font-semibold">Guia</th>
-                      <th className="px-5 py-3.5 font-semibold">Categoria · Local</th>
-                      <th className="px-5 py-3.5 font-semibold">Preço</th>
-                      <th className="px-5 py-3.5 font-semibold">Nota</th>
-                      <th className="px-5 py-3.5 font-semibold text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {tours.map((t) => (
-                      <tr key={t.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4">
-                          <Link to={`/tour/${t.id}`} className="font-semibold text-zinc-900 hover:text-blue-600 block">
-                            {t.title}
-                          </Link>
-                          <span className="text-xs text-zinc-500">{t.duration || 'Duração a definir'} · {t.difficulty || 'Leve'}</span>
-                        </td>
-                        <td className="px-5 py-4 text-zinc-700">{t.guide_name}</td>
-                        <td className="px-5 py-4">
-                          <div className="text-zinc-800 font-medium">{t.location}</div>
-                          <div className="text-xs text-zinc-500">{t.category || 'Sem categoria'}</div>
-                        </td>
-                        <td className="px-5 py-4 font-bold text-zinc-900 tabular-nums">
-                          R$ {Number(t.price).toFixed(2)}
-                        </td>
-                        <td className="px-5 py-4 tabular-nums text-xs text-zinc-700">
-                          {Number(t.rating) > 0 ? `${Number(t.rating).toFixed(1)} (${t.review_count})` : 'Novo'}
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          {confirmDeleteTourId === t.id ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTourAdmin(t.id)}
-                                className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Confirmar Exclusão
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteTourId(null)}
-                                className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Voltar
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              <Link
-                                to={`/tour/${t.id}`}
-                                className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
-                              >
-                                Ver
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={() => navigate(`/editar-passeio/${t.id}`)}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" /> Editar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteTourId(t.id)}
-                                className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-red-600 hover:border-red-300 cursor-pointer"
-                                title="Excluir Passeio"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 6: MODERAÇÃO DE AVALIAÇÕES */}
-        {activeTab === 'reviews' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Avaliações Públicas dos Viajantes</h3>
-                <p className="text-xs text-zinc-500">
-                  Adicione, edite ou modere comentários e notas publicadas nas páginas públicas dos passeios.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setReviewModal({
-                    tour_id: tours[0] ? String(tours[0].id) : '',
-                    traveler_id: '',
-                    traveler_name: '',
-                    traveler_avatar: '',
-                    rating: 5,
-                    comment: '',
-                  })
-                }
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" /> Nova Avaliação
-              </button>
-            </div>
-            {reviews.length === 0 ? (
-              <div className="p-16 text-center text-sm text-zinc-500">Nenhuma avaliação registrada.</div>
-            ) : (
-              <div className="divide-y divide-zinc-100">
-                {reviews.map((rev) => (
-                  <div key={rev.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-zinc-50/70">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                        <span className="font-bold text-sm text-zinc-900">{rev.traveler_name || 'Visitante'}</span>
-                        <span aria-hidden="true">·</span>
-                        <Link to={`/tour/${rev.tour_id}`} className="font-semibold text-blue-600 hover:underline">
-                          {rev.tour_title}
-                        </Link>
-                        <span aria-hidden="true">·</span>
-                        <span>Guia: {rev.guide_name}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums font-bold text-amber-700">★ {Number(rev.rating).toFixed(1)}</span>
-                      </div>
-                      <p className="text-sm text-zinc-700">{rev.comment || 'Sem comentário escrito.'}</p>
-                    </div>
-                    <div className="shrink-0">
-                      {confirmDeleteReviewId === rev.id ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteReviewAdmin(rev.id)}
-                            className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            Confirmar Exclusão
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteReviewId(null)}
-                            className="px-3 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            Voltar
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReviewModal({
-                                id: rev.id,
-                                tour_id: String(rev.tour_id),
-                                traveler_id: rev.traveler_id ? String(rev.traveler_id) : '',
-                                traveler_name: rev.traveler_name || '',
-                                traveler_avatar: rev.traveler_avatar || '',
-                                rating: Number(rev.rating) || 5,
-                                comment: rev.comment || '',
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Editar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteReviewId(rev.id)}
-                            className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-red-600 hover:bg-red-50 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Remover
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB: USUÁRIOS */}
-        {activeTab === 'users' && (
-          <AdminUsersManager
-            adminToken={adminToken}
-            currentUserId={user.id}
-            onShowBanner={showBanner}
-            onDataMutated={loadAllAdminData}
-          />
-        )}
-
-        {/* TAB: MENSAGENS & CHAT */}
-        {activeTab === 'messages' && (
-          <AdminMessagesManager
-            adminToken={adminToken}
-            currentUserId={user.id}
-            tours={tours}
-            onShowBanner={showBanner}
-            onDataMutated={loadAllAdminData}
-          />
-        )}
-
-        {/* TAB: MÍDIA & UPLOADS */}
-        {activeTab === 'media' && (
-          <AdminMediaManager
-            adminToken={adminToken}
-            currentUserId={user.id}
-            onShowBanner={showBanner}
-          />
-        )}
-
-        {/* TAB: PÁGINAS PÚBLICAS / CMS */}
-        {activeTab === 'pages' && (
-          <AdminPagesManager
-            adminToken={adminToken}
-            currentUserId={user.id}
-            onShowBanner={showBanner}
-          />
-        )}
-
-        {/* TAB 7: HISTÓRICO DE E-MAILS DE BOAS-VINDAS */}
-        {activeTab === 'emails' && (
-          <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Histórico de E-mails da Plataforma</h3>
-                <p className="text-xs text-zinc-500">
-                  Acompanhe confirmações de compra, notificações Pix e e-mails de boas-vindas disparados pelo sistema.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('smtp_recipients');
-                    navigate('/admin/smtp', { replace: true });
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <Server className="w-3.5 h-3.5" /> Cadastrar Destinatário & SMTP
-                </button>
-                <button
-                  type="button"
-                  onClick={loadAllAdminData}
-                  className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap cursor-pointer"
-                >
-                  Atualizar Lista
-                </button>
-              </div>
-            </div>
-            {emailLogs.length === 0 ? (
-              <div className="p-16 text-center text-sm text-zinc-500">
-                Nenhum envio de e-mail registrado ainda.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
-                      <th className="px-5 py-3.5 font-semibold">Destinatário</th>
-                      <th className="px-5 py-3.5 font-semibold">Tipo / Perfil</th>
-                      <th className="px-5 py-3.5 font-semibold">Assunto</th>
-                      <th className="px-5 py-3.5 font-semibold">Status</th>
-                      <th className="px-5 py-3.5 font-semibold">Data</th>
-                      <th className="px-5 py-3.5 font-semibold text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {emailLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-zinc-50/70">
-                        <td className="px-5 py-4">
-                          <div className="font-semibold text-zinc-900">{log.recipient_name || 'Usuário'}</div>
-                          <div className="text-xs text-zinc-500">{log.recipient_email}</div>
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="text-xs font-semibold text-zinc-800">
-                            {log.email_type === 'purchase_confirmed'
-                              ? 'Compra Confirmada'
-                              : log.email_type === 'purchase_received'
-                                ? 'Compra Recebida (Pix)'
-                                : log.email_type === 'smtp_test'
-                                  ? 'Teste SMTP'
-                                  : log.email_type === 'admin_manual'
-                                    ? 'Manual'
-                                    : 'Boas-vindas'}
-                          </div>
-                          <div className="text-[11px] uppercase tracking-wider text-zinc-400 mt-0.5">
-                            {log.user_role === 'guide' ? 'Guia' : log.user_role === 'admin' ? 'Admin' : 'Viajante'}
-                          </div>
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="text-zinc-800 font-medium">{log.subject}</div>
-                          {log.error_message && (
-                            <div className="text-xs text-red-600 mt-0.5 max-w-xs truncate" title={log.error_message}>
-                              {log.error_message}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${
-                            log.status === 'sent'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : log.status === 'pending_smtp'
-                                ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                : 'bg-red-50 text-red-700 border-red-200'
-                          }`}>
-                            {log.status === 'sent'
-                              ? 'Enviado'
-                              : log.status === 'pending_smtp'
-                                ? 'Aguardando SMTP'
-                                : 'Falhou'}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-xs text-zinc-600 tabular-nums whitespace-nowrap">
-                          {log.created_at ? new Date(log.created_at).toLocaleString('pt-BR') : '-'}
-                        </td>
-                        <td className="px-5 py-4 text-right">
-                          {confirmDeleteEmailId === log.id ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteEmailLogAdmin(log.id)}
-                                className="px-2.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Confirmar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteEmailId(null)}
-                                className="px-2.5 py-1.5 bg-zinc-100 text-zinc-700 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                Voltar
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={resendingEmailId === log.id}
-                                onClick={() => handleResendWelcomeEmail(log.id)}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer"
-                              >
-                                {resendingEmailId === log.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Mail className="w-3.5 h-3.5" />
-                                )}
-                                Reenviar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteEmailId(log.id)}
-                                className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-red-600 hover:border-red-300 cursor-pointer"
-                                title="Excluir Log"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 8: CADASTRO DE DESTINATÁRIOS & CONFIGURAÇÃO DO SISTEMA SMTP */}
-        {activeTab === 'smtp_recipients' && (
-          <AdminEmailSmtpManager
-            adminEmail={user.email}
-            adminToken={adminToken}
-            onTokenRefreshed={onAdminTokenRefreshed}
-            onEmailDispatched={loadAllAdminData}
-          />
-        )}
-
-        {/* TAB 9: CENTRAL GOOGLE DRIVE & GMAIL */}
-        {activeTab === 'workspace' && (
-          <GoogleWorkspaceHub embedded={true} />
-        )}
-
-        {/* Platform Fee & Security Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-blue-600 text-white p-6 rounded-2xl">
-            <div className="flex items-center gap-2 mb-3 opacity-80">
-              <Star className="w-4 h-4" />
-              <span className="font-bold uppercase tracking-wider text-xs">Taxa do App</span>
-            </div>
-            <p className="text-xs mb-1 opacity-80">Primeiros 3 meses</p>
-            <p className="text-3xl font-extrabold tabular-nums">10%</p>
-            <p className="text-xs mt-2 opacity-80">Após este período: 15%</p>
-          </div>
-          <div className="bg-white p-6 rounded-2xl border border-zinc-200">
-            <div className="flex items-center gap-2 mb-3 text-zinc-500">
-              <Lock className="w-4 h-4" />
-              <span className="font-bold uppercase tracking-wider text-xs">Segurança</span>
-            </div>
-            <p className="text-zinc-600 text-sm leading-relaxed">
-              O dinheiro do passeio só é liberado para o guia mediante sua autorização manual neste painel.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Edit / Create Guide Modal */}
-      {editingGuide && (
-        <div
-          onClick={() => { setEditingGuide(null); setIsCreatingGuide(false); }}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveGuide}
-            className="bg-white w-full max-w-2xl rounded-2xl border border-zinc-200 p-6 space-y-5 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-              <div>
-                <h3 className="text-lg font-bold text-zinc-900">
-                  {isCreatingGuide ? 'Cadastrar Novo Guia' : 'Editar Cadastro do Guia'}
-                </h3>
-                {!isCreatingGuide && <p className="text-xs text-zinc-500">{editingGuide.email}</p>}
-              </div>
-              <button type="button" onClick={() => { setEditingGuide(null); setIsCreatingGuide(false); }} className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-500 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {isCreatingGuide && (
-                <>
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-zinc-700">E-mail de Acesso *</label>
-                    <input
-                      type="email"
-                      required
-                      value={editingGuide.email || ''}
-                      onChange={(e) => setEditingGuide({ ...editingGuide, email: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-zinc-700">Senha Inicial *</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={editingGuide.password || ''}
-                      onChange={(e) => setEditingGuide({ ...editingGuide, password: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                    />
-                  </div>
-                </>
-              )}
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Nome Profissional *</label>
-                <input
-                  type="text"
-                  required
-                  value={editingGuide.name || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Cidade / Estado</label>
-                <input
-                  type="text"
-                  value={editingGuide.city || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, city: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Cadastur</label>
-                <input
-                  type="text"
-                  value={editingGuide.cadastur || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, cadastur: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm tabular-nums outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Telefone / WhatsApp</label>
-                <input
-                  type="text"
-                  value={editingGuide.phone || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, phone: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm tabular-nums outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Chave Pix</label>
-                <input
-                  type="text"
-                  value={editingGuide.pix_key || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, pix_key: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm font-mono outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">URL da Foto de Perfil</label>
-                <input
-                  type="url"
-                  value={editingGuide.avatar || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, avatar: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Idiomas Falados</label>
-                <input
-                  type="text"
-                  value={editingGuide.languages || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, languages: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Especialidades</label>
-                <input
-                  type="text"
-                  value={editingGuide.specialties || ''}
-                  onChange={(e) => setEditingGuide({ ...editingGuide, specialties: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-zinc-700">Biografia Pública</label>
-              <textarea
-                rows={3}
-                value={editingGuide.bio || ''}
-                onChange={(e) => setEditingGuide({ ...editingGuide, bio: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600 resize-y"
-              />
-            </div>
-
-            <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={editingGuide.is_verified === 1}
-                onChange={(e) => setEditingGuide({ ...editingGuide, is_verified: e.target.checked ? 1 : 0 })}
-                className="w-4 h-4 rounded border-zinc-300 text-blue-600"
-              />
-              <span>Selo de Guia Oficial Verificado ativo</span>
-            </label>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-              <button
-                type="button"
-                onClick={() => { setEditingGuide(null); setIsCreatingGuide(false); }}
-                className="px-4 py-2 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingGuide}
-                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {savingGuide ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>Salvar no Neon</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Create / Edit Booking Modal */}
-      {bookingModal && (
-        <div
-          onClick={() => setBookingModal(null)}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveBookingAdmin}
-            className="bg-white w-full max-w-xl rounded-2xl border border-zinc-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-              <h3 className="text-lg font-bold text-zinc-900">
-                {bookingModal.id ? `Editar Reserva #${bookingModal.id}` : 'Nova Reserva Administrativa'}
-              </h3>
-              <button type="button" onClick={() => setBookingModal(null)} className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-500 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1 sm:col-span-2">
-                <label className="text-xs font-bold text-zinc-700">Passeio *</label>
-                <select
-                  required
-                  value={bookingModal.tour_id}
-                  onChange={(e) => setBookingModal({ ...bookingModal, tour_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="">Selecione um passeio...</option>
-                  {tours.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title} — R$ {Number(t.price).toFixed(2)} ({t.guide_name})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1 sm:col-span-2">
-                <label className="text-xs font-bold text-zinc-700">Viajante / Usuário *</label>
-                <select
-                  required
-                  value={bookingModal.traveler_id}
-                  onChange={(e) => setBookingModal({ ...bookingModal, traveler_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="">Selecione um usuário...</option>
-                  {allUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.email}) — {u.role}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Valor (R$) *</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  required
-                  value={bookingModal.amount}
-                  onChange={(e) => setBookingModal({ ...bookingModal, amount: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm tabular-nums"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Acompanhantes</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={bookingModal.dependents}
-                  onChange={(e) => setBookingModal({ ...bookingModal, dependents: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm tabular-nums"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Data do Passeio</label>
-                <input
-                  type="date"
-                  value={bookingModal.tour_date}
-                  onChange={(e) => setBookingModal({ ...bookingModal, tour_date: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Horário</label>
-                <input
-                  type="text"
-                  value={bookingModal.tour_time}
-                  onChange={(e) => setBookingModal({ ...bookingModal, tour_time: e.target.value })}
-                  placeholder="09:00"
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Status da Reserva</label>
-                <select
-                  value={bookingModal.status}
-                  onChange={(e) => setBookingModal({ ...bookingModal, status: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="pending">Pendente</option>
-                  <option value="authorized">Autorizada / Confirmada</option>
-                  <option value="canceled">Cancelada</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Status Pagamento</label>
-                <select
-                  value={bookingModal.payment_status}
-                  onChange={(e) => setBookingModal({ ...bookingModal, payment_status: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="pending_verification">Aguardando Verificação Pix</option>
-                  <option value="paid">Pago</option>
-                  <option value="rejected">Recusado</option>
-                </select>
-              </div>
-              <div className="space-y-1 sm:col-span-2">
-                <label className="text-xs font-bold text-zinc-700">Comprovante / Observação Pix</label>
-                <input
-                  type="text"
-                  value={bookingModal.receipt_info}
-                  onChange={(e) => setBookingModal({ ...bookingModal, receipt_info: e.target.value })}
-                  placeholder="ID da transação ou observação"
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-              <button type="button" onClick={() => setBookingModal(null)} className="px-4 py-2 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 cursor-pointer">
-                Cancelar
-              </button>
-              <button type="submit" disabled={savingBooking} className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-                {savingBooking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>Salvar Reserva</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Create / Edit Guide Application Modal */}
-      {applicationModal && (
-        <div
-          onClick={() => setApplicationModal(null)}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveApplicationAdmin}
-            className="bg-white w-full max-w-lg rounded-2xl border border-zinc-200 p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-              <h3 className="text-lg font-bold text-zinc-900">
-                {applicationModal.id ? 'Editar Candidatura' : 'Nova Candidatura de Guia'}
-              </h3>
-              <button type="button" onClick={() => setApplicationModal(null)} className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-500 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Nome *</label>
-                <input
-                  type="text"
-                  required
-                  value={applicationModal.name}
-                  onChange={(e) => setApplicationModal({ ...applicationModal, name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">E-mail *</label>
-                <input
-                  type="email"
-                  required
-                  value={applicationModal.email}
-                  onChange={(e) => setApplicationModal({ ...applicationModal, email: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-zinc-700">Cidade *</label>
-                  <input
-                    type="text"
-                    required
-                    value={applicationModal.city}
-                    onChange={(e) => setApplicationModal({ ...applicationModal, city: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-zinc-700">Status</label>
-                  <select
-                    value={applicationModal.status}
-                    onChange={(e) => setApplicationModal({ ...applicationModal, status: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                  >
-                    <option value="pending">Pendente</option>
-                    <option value="approved">Aprovada</option>
-                    <option value="rejected">Recusada</option>
-                  </select>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Experiência / Mensagem *</label>
-                <textarea
-                  rows={3}
-                  required
-                  value={applicationModal.experience}
-                  onChange={(e) => setApplicationModal({ ...applicationModal, experience: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-              <button type="button" onClick={() => setApplicationModal(null)} className="px-4 py-2 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 cursor-pointer">
-                Cancelar
-              </button>
-              <button type="submit" disabled={savingApplication} className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-                {savingApplication ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>Salvar Candidatura</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Create / Edit Review Modal */}
-      {reviewModal && (
-        <div
-          onClick={() => setReviewModal(null)}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveReviewAdmin}
-            className="bg-white w-full max-w-lg rounded-2xl border border-zinc-200 p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-              <h3 className="text-lg font-bold text-zinc-900">
-                {reviewModal.id ? 'Editar Avaliação' : 'Nova Avaliação'}
-              </h3>
-              <button type="button" onClick={() => setReviewModal(null)} className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-500 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Passeio *</label>
-                <select
-                  required
-                  value={reviewModal.tour_id}
-                  onChange={(e) => setReviewModal({ ...reviewModal, tour_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="">Selecione um passeio...</option>
-                  {tours.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title} ({t.guide_name})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-zinc-700">Nome do Avaliador *</label>
-                  <input
-                    type="text"
-                    required
-                    value={reviewModal.traveler_name}
-                    onChange={(e) => setReviewModal({ ...reviewModal, traveler_name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-zinc-700">Nota (1 a 5) *</label>
-                  <select
-                    value={reviewModal.rating}
-                    onChange={(e) => setReviewModal({ ...reviewModal, rating: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                  >
-                    {[5, 4, 3, 2, 1].map((n) => (
-                      <option key={n} value={n}>{n} estrelas</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Vincular Usuário (opcional)</label>
-                <select
-                  value={reviewModal.traveler_id}
-                  onChange={(e) => {
-                    const selected = allUsers.find((u) => String(u.id) === e.target.value);
-                    setReviewModal({
-                      ...reviewModal,
-                      traveler_id: e.target.value,
-                      traveler_name: selected ? selected.name : reviewModal.traveler_name,
-                    });
-                  }}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm bg-white"
-                >
-                  <option value="">Sem vínculo específico (visitante)</option>
-                  {allUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.email})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-zinc-700">Comentário</label>
-                <textarea
-                  rows={3}
-                  value={reviewModal.comment}
-                  onChange={(e) => setReviewModal({ ...reviewModal, comment: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-              <button type="button" onClick={() => setReviewModal(null)} className="px-4 py-2 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 cursor-pointer">
-                Cancelar
-              </button>
-              <button type="submit" disabled={savingReview} className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-                {savingReview ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>Salvar Avaliação</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Change Access Gate Passcode Modal */}
-      {isChangeGateModalOpen && (
-        <div
-          onClick={() => setIsChangeGateModalOpen(false)}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleUpdateGatePasscode}
-            className="bg-white w-full max-w-md rounded-2xl border border-zinc-200 p-6 space-y-5"
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-zinc-100 pb-3.5">
-              <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-xl bg-zinc-900 text-white flex items-center justify-center shrink-0">
-                  <KeyRound className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-zinc-900">Alterar Senha do Bloqueio</h3>
-                  <p className="text-xs text-zinc-500">
-                    Atualize a senha exigida antes de abrir o acesso restrito.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsChangeGateModalOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-500 cursor-pointer"
-                aria-label="Fechar janela"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {gateModalError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-start gap-2"
-              >
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <span>{gateModalError}</span>
-              </div>
-            )}
-
-            <div className="space-y-3.5">
-              {!adminToken && (
-                <div className="space-y-1">
-                  <label htmlFor="admin-confirm-session-pass" className="block text-xs font-bold text-zinc-700">
-                    Senha da sua conta Admin ({user.email})
-                  </label>
-                  <input
-                    id="admin-confirm-session-pass"
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    value={adminConfirmPass}
-                    onChange={(e) => setAdminConfirmPass(e.target.value)}
-                    placeholder="Confirme sua senha administrativa"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                  />
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label htmlFor="gate-current-passcode" className="block text-xs font-bold text-zinc-700">
-                  Senha Atual do Bloqueio
-                </label>
-                <div className="relative">
-                  <input
-                    id="gate-current-passcode"
-                    type={showCurrentGatePass ? 'text' : 'password'}
-                    required
-                    value={currentGatePass}
-                    onChange={(e) => setCurrentGatePass(e.target.value)}
-                    placeholder="Digite a senha atual do bloqueio"
-                    className="w-full px-3.5 pr-10 py-2.5 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCurrentGatePass((prev) => !prev)}
-                    aria-label={showCurrentGatePass ? 'Ocultar senha atual' : 'Mostrar senha atual'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                  >
-                    {showCurrentGatePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="gate-new-passcode" className="block text-xs font-bold text-zinc-700">
-                  Nova Senha do Bloqueio
-                </label>
-                <div className="relative">
-                  <input
-                    id="gate-new-passcode"
-                    type={showNewGatePass ? 'text' : 'password'}
-                    required
-                    minLength={4}
-                    maxLength={128}
-                    value={newGatePass}
-                    onChange={(e) => setNewGatePass(e.target.value)}
-                    placeholder="Mínimo 4 caracteres"
-                    className="w-full px-3.5 pr-10 py-2.5 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewGatePass((prev) => !prev)}
-                    aria-label={showNewGatePass ? 'Ocultar nova senha' : 'Mostrar nova senha'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                  >
-                    {showNewGatePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="gate-confirm-new-passcode" className="block text-xs font-bold text-zinc-700">
-                  Confirmar Nova Senha
-                </label>
-                <input
-                  id="gate-confirm-new-passcode"
-                  type={showNewGatePass ? 'text' : 'password'}
-                  required
-                  minLength={4}
-                  maxLength={128}
-                  value={confirmNewGatePass}
-                  onChange={(e) => setConfirmNewGatePass(e.target.value)}
-                  placeholder="Repita a nova senha"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 text-sm outline-none focus:border-blue-600"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-              <button
-                type="button"
-                onClick={() => setIsChangeGateModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingGatePass}
-                className="px-5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {savingGatePass ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                <span>Atualizar Senha</span>
-              </button>
-            </div>
-          </form>
-        </div>
       )}
     </div>
   );
@@ -8396,11 +6338,8 @@ const TourDetailPage = ({
 
 function MainApp() {
   const [user, setUser] = useState<User | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
   const [userAuthToken, setUserAuthToken] = useState<string | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [gateToken, setGateToken] = useState<string | null>(null);
-  const [gateSource, setGateSource] = useState<'env' | 'database' | 'unclaimed' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTour, setSelectedTour] = useState<Tour | null>(null);
   const [tourToAuth, setTourToAuth] = useState<Tour | null>(null);
@@ -8428,7 +6367,6 @@ function MainApp() {
             .then(async res => {
               if (res.status === 404) {
                 setUser(null);
-                setAdminToken(null);
                 localStorage.removeItem('user');
                 return null;
               }
@@ -8522,40 +6460,15 @@ function MainApp() {
     localStorage.setItem('user', JSON.stringify(safeUser));
     if (token) {
       setUserAuthToken(token);
-      if (safeUser.role === 'admin') {
-        setAdminToken(token);
-      }
-    } else if (safeUser.role !== 'admin') {
-      setAdminToken(null);
     }
   };
 
   const handleLogout = () => {
     setUser(null);
-    setAdminToken(null);
     setUserAuthToken(null);
     setProfileModalOpen(false);
-    setGateToken(null);
-    setGateSource(null);
     localStorage.removeItem('user');
     setUnreadChatCount(0);
-  };
-
-  const handleGateUnlocked = (
-    tok: string,
-    src: 'env' | 'database',
-    adminSession?: GateAdminSessionPayload
-  ) => {
-    setGateToken(tok);
-    setGateSource(src);
-    if (adminSession?.user && adminSession?.authToken) {
-      handleLogin(adminSession.user as User, adminSession.authToken);
-    }
-  };
-
-  const handleLockGate = () => {
-    setGateToken(null);
-    setGateSource(null);
   };
 
   const handleReserve = (tour: Tour) => {
@@ -8647,9 +6560,9 @@ function MainApp() {
           />
           <Route path="/login" element={<Login onLogin={handleLogin} />} />
           <Route path="/register" element={<Register onLogin={handleLogin} />} />
-          <Route path="/register-guide" element={<RegisterGuide />} />
-          <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} adminToken={adminToken} mode="create" />} />
-          <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} adminToken={adminToken} mode="edit" />} />
+          <Route path="/register-guide" element={<RegisterGuide onLogin={handleLogin} />} />
+          <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} mode="create" />} />
+          <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} mode="edit" />} />
           <Route path="/my-tours" element={
             user?.role === 'guide' ? (
               <MyTours 
@@ -8715,171 +6628,10 @@ function MainApp() {
           <Route path="/privacy" element={<Privacy />} />
           <Route path="/page/:slug" element={<DynamicSitePage />} />
           <Route path="/workspace" element={<GoogleWorkspaceHub />} />
-          <Route
-            path="/admin/login"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Login do Administrador"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Login do Administrador"
-                  defaultRedirect="/admin"
-                  redirectOnSuccess={true}
-                />
-              )
-            }
-          />
-          <Route
-            path="/admin-login"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Login do Administrador"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Login do Administrador"
-                  defaultRedirect="/admin"
-                  redirectOnSuccess={true}
-                />
-              )
-            }
-          />
-          <Route
-            path="/login-admin"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Login do Administrador"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Login do Administrador"
-                  defaultRedirect="/admin"
-                  redirectOnSuccess={true}
-                />
-              )
-            }
-          />
-          <Route
-            path="/admin"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Painel Administrativo"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : user?.role === 'admin' && Boolean(adminToken) ? (
-                <AdminPanel
-                  user={user}
-                  adminToken={adminToken}
-                  onAdminTokenRefreshed={(token) => setAdminToken(token)}
-                  initialTab="bookings"
-                  gateSource={gateSource}
-                  onLockGate={handleLockGate}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Painel Administrativo · Gestão Geral"
-                  defaultRedirect="/admin"
-                  redirectOnSuccess={false}
-                />
-              )
-            }
-          />
-          <Route
-            path="/admin/smtp"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Destinatários & SMTP"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : user?.role === 'admin' && Boolean(adminToken) ? (
-                <AdminPanel
-                  user={user}
-                  adminToken={adminToken}
-                  onAdminTokenRefreshed={(token) => setAdminToken(token)}
-                  initialTab="smtp_recipients"
-                  gateSource={gateSource}
-                  onLockGate={handleLockGate}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Destinatários & Sistema SMTP"
-                  defaultRedirect="/admin/smtp"
-                  redirectOnSuccess={false}
-                />
-              )
-            }
-          />
-          <Route
-            path="/admin/destinatarios"
-            element={
-              !gateToken ? (
-                <AdminAccessGate
-                  targetLabel="Acesso Restrito · Destinatários & SMTP"
-                  onUnlocked={handleGateUnlocked}
-                />
-              ) : user?.role === 'admin' && Boolean(adminToken) ? (
-                <AdminPanel
-                  user={user}
-                  adminToken={adminToken}
-                  onAdminTokenRefreshed={(token) => setAdminToken(token)}
-                  initialTab="smtp_recipients"
-                  gateSource={gateSource}
-                  onLockGate={handleLockGate}
-                />
-              ) : (
-                <AdminLoginPage
-                  currentUser={user}
-                  hasActiveToken={Boolean(adminToken)}
-                  gateToken={gateToken}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onLockGate={handleLockGate}
-                  targetLabel="Destinatários & Sistema SMTP"
-                  defaultRedirect="/admin/smtp"
-                  redirectOnSuccess={false}
-                />
-              )
-            }
-          />
+          <Route path="/admin" element={<Navigate to="/" replace />} />
+          <Route path="/admin/*" element={<Navigate to="/" replace />} />
+          <Route path="/admin-login" element={<Navigate to="/" replace />} />
+          <Route path="/login-admin" element={<Navigate to="/" replace />} />
         </Routes>
 
         <AnimatePresence>
@@ -8943,7 +6695,7 @@ function MainApp() {
         <UserProfileModal
           isOpen={profileModalOpen}
           user={user}
-          authToken={userAuthToken || adminToken}
+          authToken={userAuthToken}
           onClose={() => setProfileModalOpen(false)}
           onUserUpdated={(updated) => handleLogin(updated as User)}
         />
@@ -8992,14 +6744,6 @@ function MainApp() {
                 <li><Link to="/help" className="hover:text-blue-500 transition-colors">Ajuda</Link></li>
                 <li><Link to="/terms" className="hover:text-blue-500 transition-colors">Termos de Uso</Link></li>
                 <li><Link to="/privacy" className="hover:text-blue-500 transition-colors">Privacidade</Link></li>
-                <li>
-                  <Link
-                    to={user?.role === 'admin' ? '/admin' : '/admin/login'}
-                    className="hover:text-blue-500 transition-colors"
-                  >
-                    Área Administrativa
-                  </Link>
-                </li>
               </ul>
             </div>
           </div>

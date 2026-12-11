@@ -17,7 +17,7 @@ export interface ProfileEditableUser {
   id: number;
   name: string;
   email: string;
-  role: 'traveler' | 'guide' | 'admin';
+  role: 'traveler' | 'guide';
   is_verified?: number;
   verification_status?: 'none' | 'pending' | 'verified' | 'rejected';
   provider?: 'google' | 'apple' | 'facebook' | 'local';
@@ -39,10 +39,9 @@ interface UserProfileModalProps {
   onUserUpdated: (updated: ProfileEditableUser) => void;
 }
 
-const ROLE_LABELS: Record<'traveler' | 'guide' | 'admin', string> = {
+const ROLE_LABELS: Record<'traveler' | 'guide', string> = {
   traveler: 'Viajante',
   guide: 'Guia Parceiro',
-  admin: 'Administrador',
 };
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({
@@ -64,7 +63,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [phone, setPhone] = useState('');
   const [bio, setBio] = useState('');
   const [pixKey, setPixKey] = useState('');
-  const [cadastur, setCadastur] = useState('');
   const [languages, setLanguages] = useState('');
   const [specialties, setSpecialties] = useState('');
 
@@ -89,7 +87,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     setPhone(user.phone || '');
     setBio(user.bio || '');
     setPixKey(user.pix_key || '');
-    setCadastur(user.cadastur || '');
     setLanguages(user.languages || '');
     setSpecialties(user.specialties || '');
 
@@ -105,7 +102,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         setPhone(fresh.phone || '');
         setBio(fresh.bio || '');
         setPixKey(fresh.pix_key || '');
-        setCadastur(fresh.cadastur || '');
         setLanguages(fresh.languages || '');
         setSpecialties(fresh.specialties || '');
       })
@@ -206,11 +202,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         bio: bio.trim(),
       };
 
-      if (user.role === 'guide' || user.role === 'admin') {
+      if (user.role === 'guide') {
         payload.pix_key = pixKey.trim();
       }
       if (user.role === 'guide') {
-        payload.cadastur = cadastur.trim();
         payload.languages = languages.trim();
         payload.specialties = specialties.trim();
       }
@@ -424,7 +419,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   />
                 </div>
 
-                {(user.role === 'guide' || user.role === 'admin') && (
+                {user.role === 'guide' && (
                   <div className="space-y-1">
                     <label htmlFor="profile-pix" className="block text-xs font-bold text-zinc-700">
                       Chave Pix
@@ -442,19 +437,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
                 {user.role === 'guide' && (
                   <>
-                    <div className="space-y-1">
-                      <label htmlFor="profile-cadastur" className="block text-xs font-bold text-zinc-700">
-                        Cadastur
-                      </label>
-                      <input
-                        id="profile-cadastur"
-                        type="text"
-                        value={cadastur}
-                        onChange={(e) => setCadastur(e.target.value)}
-                        placeholder="Ex: 24.098765.10-1"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 text-sm tabular-nums outline-none focus:border-blue-600"
-                      />
-                    </div>
                     <div className="space-y-1">
                       <label htmlFor="profile-languages" className="block text-xs font-bold text-zinc-700">
                         Idiomas Falados

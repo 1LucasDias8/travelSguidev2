@@ -41,14 +41,13 @@ interface RegisterPageUser {
   id: number;
   name: string;
   email: string;
-  role: 'traveler' | 'guide' | 'admin';
+  role: 'traveler' | 'guide';
   is_verified?: number;
   avatar?: string;
 }
 
 interface TourRegisterPageProps {
   user: RegisterPageUser | null;
-  adminToken?: string | null;
   mode?: 'create' | 'edit';
 }
 
@@ -142,7 +141,7 @@ const PLACE_PHOTO_SUGGESTIONS = [
 ];
 
 const INCLUDED_OPTIONS = [
-  'Guia credenciado Cadastur',
+  'Guia local especializado',
   'Seguro aventura',
   'Fotos digitais do passeio',
   'Água mineral',
@@ -175,11 +174,10 @@ const CANCELLATION_PRESETS = [
 
 type RegisterStep = 'info' | 'itinerary' | 'photos' | 'routes';
 
-export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegisterPageProps) {
+export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProps) {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
   const isEditing = mode === 'edit' && !!id;
-  const [adminGuides, setAdminGuides] = useState<Array<{ id: number; name: string; email: string; city?: string }>>([]);
 
   const [activeStep, setActiveStep] = useState<RegisterStep>('info');
   const [initialLoading, setInitialLoading] = useState(isEditing);
@@ -207,7 +205,7 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
   const [difficulty, setDifficulty] = useState<'Leve' | 'Moderado' | 'Intenso'>('Leve');
   const [maxGroupSize, setMaxGroupSize] = useState('10');
   const [includedItems, setIncludedItems] = useState<string[]>([
-    'Guia credenciado Cadastur',
+    'Guia local especializado',
     'Fotos digitais do passeio',
   ]);
   const [customIncludedInput, setCustomIncludedInput] = useState('');
@@ -251,24 +249,6 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
   const [meetingPointNotes, setMeetingPointNotes] = useState('');
   const [routeInstructions, setRouteInstructions] = useState('');
   const [tourOwnerGuideId, setTourOwnerGuideId] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (user?.role !== 'admin' || !adminToken) return;
-    let active = true;
-    fetch('/api/admin/guides', {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((list) => {
-        if (!active || !Array.isArray(list)) return;
-        setAdminGuides(list);
-        setTourOwnerGuideId((prev) => prev ?? (list[0]?.id ?? user.id));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [user?.role, user?.id, adminToken]);
 
   // Load existing tour data in edit mode
   useEffect(() => {
@@ -673,17 +653,12 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
       const method = isEditing ? 'PUT' : 'POST';
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (user.role === 'admin' && adminToken) {
-        headers.Authorization = `Bearer ${adminToken}`;
-      }
       const res = await fetch(url, {
         method,
         headers,
         body: JSON.stringify({
           guide_id:
-            user.role === 'admin' && tourOwnerGuideId
-              ? tourOwnerGuideId
-              : isEditing && tourOwnerGuideId
+            isEditing && tourOwnerGuideId
               ? tourOwnerGuideId
               : user.id,
           title: title.trim(),
@@ -720,7 +695,7 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
           : 'Passeio publicado com sucesso! Redirecionando para seus passeios...'
       );
       setTimeout(() => {
-        navigate(user.role === 'admin' ? '/admin' : '/my-tours');
+        navigate('/my-tours');
       }, 900);
     } catch (err) {
       console.error(err);
@@ -731,7 +706,7 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
   };
 
   // Access guard for non-guides
-  if (!user || (user.role !== 'guide' && user.role !== 'admin')) {
+  if (!user || user.role !== 'guide') {
     return (
       <div className="max-w-lg mx-auto px-4 py-20 text-center space-y-6">
         <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto border border-blue-100">
@@ -815,10 +790,10 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-xs text-zinc-500">
                 <Link
-                  to={user.role === 'admin' ? '/admin' : '/my-tours'}
+                  to="/my-tours"
                   className="inline-flex items-center gap-1 font-semibold text-zinc-600 hover:text-blue-600 transition-colors"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" /> {user.role === 'admin' ? 'Painel Admin' : 'Meus Passeios'}
+                  <ArrowLeft className="w-3.5 h-3.5" /> Meus Passeios
                 </Link>
                 <span aria-hidden="true">/</span>
                 <span className="text-zinc-900 font-medium">
@@ -836,7 +811,7 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
             <div className="flex items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => navigate(user.role === 'admin' ? '/admin' : '/my-tours')}
+                onClick={() => navigate('/my-tours')}
                 className="px-4 py-2.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Cancelar
@@ -917,25 +892,6 @@ export function TourRegisterPage({ user, adminToken, mode = 'create' }: TourRegi
                     Defina o nome do passeio, cidade de realização, valor por pessoa e datas disponíveis.
                   </p>
                 </div>
-
-                {user.role === 'admin' && adminGuides.length > 0 && (
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-zinc-700">
-                      Guia Responsável pelo Passeio <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      value={tourOwnerGuideId ?? adminGuides[0]?.id ?? user.id}
-                      onChange={(e) => setTourOwnerGuideId(Number(e.target.value))}
-                      className="w-full px-4 py-3 rounded-xl border border-zinc-200 bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15 outline-none text-sm font-medium text-zinc-900"
-                    >
-                      {adminGuides.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.name} ({g.email}){g.city ? ` — ${g.city}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
 
                 <div className="space-y-2">
                   <label className="block text-xs font-bold text-zinc-700">

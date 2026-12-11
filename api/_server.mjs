@@ -342,11 +342,23 @@ async function initDatabase(retries = 3) {
         id SERIAL PRIMARY KEY,
         name TEXT NOT NULL,
         email TEXT NOT NULL,
+        phone TEXT DEFAULT '',
         city TEXT NOT NULL,
+        cadastur TEXT DEFAULT '',
+        pix_key TEXT DEFAULT '',
+        languages TEXT DEFAULT '',
+        specialties TEXT DEFAULT '',
         experience TEXT NOT NULL,
         status TEXT DEFAULT 'pending',
+        confirmed_at TIMESTAMP WITH TIME ZONE,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT '';
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS cadastur TEXT DEFAULT '';
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS pix_key TEXT DEFAULT '';
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS languages TEXT DEFAULT '';
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS specialties TEXT DEFAULT '';
+      ALTER TABLE guide_applications ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMP WITH TIME ZONE;
 
       CREATE TABLE IF NOT EXISTS email_logs (
         id SERIAL PRIMARY KEY,
@@ -1301,7 +1313,7 @@ async function createApp(options) {
       `Ol\xE1, ${cleanName}!`,
       "",
       `Sua conta (${roleLabel}) foi criada com sucesso na plataforma travelSguide.`,
-      isGuide ? "Acesse o Painel do Guia para completar seu perfil (Cadastur, Chave Pix, cidade e biografia) e cadastrar seus passeios com roteiro, fotos e rotas no mapa." : "Agora voc\xEA pode explorar passeios locais, verificar itiner\xE1rios completos, conversar diretamente com os guias pelo chat e fazer reservas com pagamento Pix.",
+      isGuide ? "Acesse o Painel do Guia para completar seu perfil (Chave Pix, cidade e biografia) e cadastrar seus passeios com roteiro, fotos e rotas no mapa." : "Agora voc\xEA pode explorar passeios locais, verificar itiner\xE1rios completos, conversar diretamente com os guias pelo chat e fazer reservas com pagamento Pix.",
       "",
       `Acesse: ${appUrl}${targetPath}`,
       "",
@@ -1320,7 +1332,7 @@ async function createApp(options) {
             <p style="margin: 0 0 6px;"><strong>E-mail:</strong> ${safeEmailHtml}</p>
             <p style="margin: 0;"><strong>Perfil:</strong> ${roleLabel}</p>
           </div>
-          ${isGuide ? `<p>Como <strong>Guia Parceiro</strong>, voc\xEA j\xE1 pode acessar sua \xE1rea administrativa para configurar sua chave Pix, Cadastur, biografia e cadastrar passeios com fotos, etapas do roteiro e rotas no mapa.</p>` : `<p>Como <strong>Viajante</strong>, voc\xEA j\xE1 pode explorar destinos brasileiros, tirar d\xFAvidas em tempo real com os guias pelo chat e reservar suas experi\xEAncias com seguran\xE7a via Pix.</p>`}
+          ${isGuide ? `<p>Como <strong>Guia Parceiro</strong>, voc\xEA j\xE1 pode acessar sua \xE1rea administrativa para configurar sua chave Pix, biografia e cadastrar passeios com fotos, etapas do roteiro e rotas no mapa.</p>` : `<p>Como <strong>Viajante</strong>, voc\xEA j\xE1 pode explorar destinos brasileiros, tirar d\xFAvidas em tempo real com os guias pelo chat e reservar suas experi\xEAncias com seguran\xE7a via Pix.</p>`}
           <div style="margin: 28px 0 12px;">
             <a href="${safeAppUrl}${targetPath}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 24px; border-radius: 10px; font-size: 14px;">
               ${ctaText}
@@ -1598,6 +1610,186 @@ async function createApp(options) {
       recipient_email: ownerTargets.map((t) => t.email).join(", "),
       error_message: primaryOwner?.error_message ?? null,
       message: anySent ? `E-mail de confirma\xE7\xE3o enviado para ${ownerTargets.map((t) => t.email).join(", ")}.` : primaryOwner?.error_message || `Notifica\xE7\xE3o registrada para ${ownerTargets.map((t) => t.email).join(", ")}.`
+    };
+  };
+  const sendGuideApplicationEmail = async (application, stage) => {
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
+    const safeAppUrl = escapeHtml(appUrl);
+    const appId = Number(application.id) || 0;
+    const appName = sanitizeHeader(String(application.name || "Guia Candidato"));
+    const appEmail = sanitizeHeader(String(application.email || "")).toLowerCase();
+    const appPhone = sanitizeHeader(String(application.phone || "N\xE3o informado"));
+    const appCity = sanitizeHeader(String(application.city || "N\xE3o informada"));
+    const appPixKey = sanitizeHeader(String(application.pix_key || "N\xE3o informada"));
+    const appLanguages = sanitizeHeader(String(application.languages || "N\xE3o informado"));
+    const appSpecialties = sanitizeHeader(String(application.specialties || "N\xE3o informado"));
+    const appExperience = String(application.experience || "N\xE3o informada").trim();
+    const nowFormatted = (/* @__PURE__ */ new Date()).toLocaleString("pt-BR");
+    const stageMeta = stage === "confirmed" ? {
+      emailType: "guide_application_confirmed",
+      color: "#059669",
+      badgeText: "Dados Confirmados pelo Guia",
+      headline: "Confirma\xE7\xE3o de Dados \u2014 Guia Parceiro",
+      subject: `Confirma\xE7\xE3o de Guia Parceiro #${appId} \xB7 ${appName} (${appCity})`,
+      intro: "O candidato revisou e clicou no bot\xE3o de confirma\xE7\xE3o dos dados informados na p\xE1gina Torne-se um Guia Parceiro."
+    } : stage === "approved" ? {
+      emailType: "guide_application_approved",
+      color: "#047857",
+      badgeText: "Candidatura Aprovada",
+      headline: "Cadastro de Guia Parceiro Aprovado",
+      subject: `Guia Parceiro Aprovado #${appId} \xB7 ${appName} (${appCity})`,
+      intro: "Esta candidatura de guia parceiro foi aprovada no painel administrativo da plataforma."
+    } : {
+      emailType: "guide_application_submitted",
+      color: "#2563eb",
+      badgeText: "Cadastro Conclu\xEDdo",
+      headline: "Novo Cadastro \u2014 Torne-se um Guia Parceiro",
+      subject: `Novo Cadastro de Guia Parceiro #${appId} \xB7 ${appName} (${appCity})`,
+      intro: "Um novo profissional concluiu o cadastro na p\xE1gina Torne-se um Guia Parceiro com os dados abaixo."
+    };
+    const safeName = escapeHtml(appName);
+    const safeEmail = escapeHtml(appEmail || "-");
+    const safePhone = escapeHtml(appPhone);
+    const safeCity = escapeHtml(appCity);
+    const safePixKey = escapeHtml(appPixKey);
+    const safeLanguages = escapeHtml(appLanguages);
+    const safeSpecialties = escapeHtml(appSpecialties);
+    const safeExperience = escapeHtml(appExperience).replace(/\r?\n/g, "<br>");
+    const safeNow = escapeHtml(nowFormatted);
+    const ownerText = [
+      `travelSguide \u2014 ${stageMeta.headline}`,
+      "",
+      stageMeta.intro,
+      "",
+      `C\xF3digo da Candidatura: #${appId}`,
+      `Etapa: ${stageMeta.badgeText}`,
+      `Nome Completo: ${appName}`,
+      `E-mail Profissional: ${appEmail}`,
+      `Telefone / WhatsApp: ${appPhone}`,
+      `Cidade de Atua\xE7\xE3o: ${appCity}`,
+      `Chave Pix: ${appPixKey}`,
+      `Idiomas: ${appLanguages}`,
+      `Especialidades: ${appSpecialties}`,
+      "",
+      "Experi\xEAncia / Apresenta\xE7\xE3o:",
+      appExperience,
+      "",
+      `Registrado em: ${nowFormatted}`,
+      `Gerenciar candidaturas: ${appUrl}/admin`
+    ].join("\n");
+    const ownerHtml = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+        <div style="background: ${stageMeta.color}; padding: 26px 30px; color: #ffffff;">
+          <p style="margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.9;">travelSguide \xB7 Guia Parceiro</p>
+          <h1 style="margin: 0; font-size: 21px; font-weight: 700;">${escapeHtml(stageMeta.headline)}</h1>
+        </div>
+        <div style="padding: 26px 30px; color: #18181b; line-height: 1.6; font-size: 14px;">
+          <p style="margin-top: 0;">${escapeHtml(stageMeta.intro)}</p>
+          <table style="width: 100%; border-collapse: collapse; margin: 18px 0; background: #f8fafc; border-radius: 12px; overflow: hidden; border: 1px solid #e4e4e7;">
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Candidatura</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 700;">#${appId} (${escapeHtml(stageMeta.badgeText)})</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Nome Completo</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 600;">${safeName}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">E-mail Profissional</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safeEmail}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Telefone / WhatsApp</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safePhone}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Cidade de Atua\xE7\xE3o</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 600;">${safeCity}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Chave Pix</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-family: monospace;">${safePixKey}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Idiomas</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safeLanguages}</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Especialidades</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safeSpecialties}</td></tr>
+            <tr><td style="padding: 10px 14px; color: #52525b;">Data</td><td style="padding: 10px 14px;">${safeNow}</td></tr>
+          </table>
+          <div style="background: #f4f4f5; border-left: 4px solid ${stageMeta.color}; border-radius: 8px; padding: 14px 16px; margin: 16px 0;">
+            <p style="margin: 0 0 6px; font-weight: 700; color: #18181b;">Experi\xEAncia / Apresenta\xE7\xE3o:</p>
+            <p style="margin: 0; color: #3f3f46;">${safeExperience}</p>
+          </div>
+          <div style="margin: 24px 0 8px;">
+            <a href="${safeAppUrl}/admin" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 14px;">
+              Abrir Painel Administrativo
+            </a>
+          </div>
+        </div>
+      </div>
+    `;
+    const ownerTargets = await getPurchaseNotificationTargets();
+    const ownerResults = [];
+    for (const target of ownerTargets) {
+      const dispatched = await dispatchTrackedEmail({
+        userId: null,
+        recipientEmail: target.email,
+        recipientName: target.name,
+        emailType: stageMeta.emailType,
+        subject: stageMeta.subject,
+        textBody: ownerText,
+        htmlBody: ownerHtml
+      });
+      ownerResults.push(dispatched);
+      if (dispatched.sent && target.recipientId) {
+        await pool.query("UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1", [target.recipientId]).catch(() => void 0);
+      }
+    }
+    const ownerEmailSet = new Set(ownerTargets.map((t) => t.email));
+    let applicantResult = null;
+    if (isValidEmail(appEmail) && !ownerEmailSet.has(appEmail)) {
+      const applicantSubject = stage === "confirmed" ? `Confirma\xE7\xE3o recebida #${appId} \xB7 Seja um Guia Parceiro travelSguide` : stage === "approved" ? `Parab\xE9ns! Sua candidatura de Guia #${appId} foi aprovada` : `Recebemos seu cadastro #${appId} \xB7 Guia Parceiro travelSguide`;
+      const applicantText = [
+        `Ol\xE1, ${appName}!`,
+        "",
+        stage === "confirmed" ? "Confirmamos o recebimento da sua revis\xE3o e confirma\xE7\xE3o de dados como Guia Parceiro na travelSguide." : stage === "approved" ? "Sua candidatura para atuar como Guia Parceiro na travelSguide foi aprovada!" : "Recebemos seu cadastro na p\xE1gina Torne-se um Guia Parceiro da travelSguide.",
+        "",
+        `C\xF3digo: #${appId}`,
+        `Nome: ${appName}`,
+        `Telefone / WhatsApp: ${appPhone}`,
+        `Cidade: ${appCity}`,
+        `Chave Pix: ${appPixKey}`,
+        `Idiomas: ${appLanguages}`,
+        `Especialidades: ${appSpecialties}`,
+        `Experi\xEAncia: ${appExperience}`,
+        "",
+        `Acesse a plataforma: ${appUrl}`
+      ].join("\n");
+      const applicantHtml = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+          <div style="background: ${stageMeta.color}; padding: 24px 28px; color: #ffffff;">
+            <p style="margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.9;">travelSguide</p>
+            <h1 style="margin: 0; font-size: 20px; font-weight: 700;">${escapeHtml(applicantSubject)}</h1>
+          </div>
+          <div style="padding: 24px 28px; color: #18181b; line-height: 1.6; font-size: 14px;">
+            <p style="margin-top: 0;">Ol\xE1, <strong>${safeName}</strong>!</p>
+            <p>${stage === "confirmed" ? "Seus dados de Guia Parceiro foram confirmados e encaminhados \xE0 nossa equipe." : stage === "approved" ? "Seu cadastro foi aprovado! Voc\xEA j\xE1 pode acessar a plataforma para divulgar seus passeios." : "Recebemos os dados preenchidos no seu cadastro de Guia Parceiro:"}</p>
+            <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 16px 0;">
+              <p style="margin: 0 0 6px;"><strong>C\xF3digo:</strong> #${appId}</p>
+              <p style="margin: 0 0 6px;"><strong>Cidade:</strong> ${safeCity}</p>
+              <p style="margin: 0 0 6px;"><strong>Telefone / WhatsApp:</strong> ${safePhone}</p>
+              <p style="margin: 0 0 6px;"><strong>Chave Pix:</strong> ${safePixKey}</p>
+              <p style="margin: 0 0 6px;"><strong>Idiomas:</strong> ${safeLanguages}</p>
+              <p style="margin: 0 0 6px;"><strong>Especialidades:</strong> ${safeSpecialties}</p>
+              <p style="margin: 0;"><strong>Experi\xEAncia:</strong> ${safeExperience}</p>
+            </div>
+            <div style="margin: 20px 0 6px;">
+              <a href="${safeAppUrl}/login" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 11px 20px; border-radius: 10px; font-size: 14px;">
+                Acessar travelSguide
+              </a>
+            </div>
+          </div>
+        </div>
+      `;
+      applicantResult = await dispatchTrackedEmail({
+        userId: null,
+        recipientEmail: appEmail,
+        recipientName: appName,
+        emailType: stageMeta.emailType,
+        subject: applicantSubject,
+        textBody: applicantText,
+        htmlBody: applicantHtml
+      });
+    }
+    const primaryOwner = ownerResults[0] || applicantResult;
+    const anySent = ownerResults.some((r) => r.sent) || Boolean(applicantResult?.sent);
+    return {
+      sent: anySent,
+      status: anySent ? "sent" : primaryOwner?.status || "pending_smtp",
+      log_id: primaryOwner?.log_id ?? null,
+      recipient_email: ownerTargets.map((t) => t.email).join(", "),
+      error_message: primaryOwner?.error_message ?? null,
+      message: anySent ? `E-mail com os dados do cadastro enviado para ${ownerTargets.map((t) => t.email).join(", ")}.` : primaryOwner?.error_message || `Notifica\xE7\xE3o registrada para ${ownerTargets.map((t) => t.email).join(", ")}.`
     };
   };
   app.post("/api/login", async (req, res) => {
@@ -2673,64 +2865,168 @@ async function createApp(options) {
     }
   });
   app.post("/api/guide-application", async (req, res) => {
-    const { name, email, city, experience } = req.body;
-    console.log("Nova candidatura de guia recebida:", { name, email, city });
     try {
-      await pool.query(
-        "INSERT INTO guide_applications (name, email, city, experience, status) VALUES ($1, $2, $3, $4, 'pending')",
-        [name || "", email || "", city || "", experience || ""]
-      );
-    } catch (dbErr) {
-      console.error("Erro ao salvar candidatura de guia no Neon:", dbErr);
-    }
-    const cfg = await getEffectiveSmtpConfig();
-    const safeName = escapeHtml(String(name || ""));
-    const safeEmail = escapeHtml(String(email || ""));
-    const safeCity = escapeHtml(String(city || ""));
-    const safeExperience = escapeHtml(String(experience || ""));
-    const mailOptions = {
-      from: sanitizeHeader(cfg.from),
-      to: "contato.softdesk@gmail.com",
-      subject: sanitizeHeader(`Nova Candidatura de Guia: ${name || ""}`),
-      text: `
-        Nova candidatura recebida atrav\xE9s da plataforma travelSguide:
-        
-        Nome: ${name}
-        E-mail: ${email}
-        Cidade: ${city}
-        Experi\xEAncia: ${experience}
-        
-        Data: ${(/* @__PURE__ */ new Date()).toLocaleString("pt-BR")}
-      `,
-      html: `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
-          <h2 style="color: #2563eb;">Nova Candidatura de Guia</h2>
-          <p>Uma nova pessoa se candidatou para ser guia na plataforma <strong>travelSguide</strong>.</p>
-          <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
-          <p><strong>Nome:</strong> ${safeName}</p>
-          <p><strong>E-mail:</strong> ${safeEmail}</p>
-          <p><strong>Cidade:</strong> ${safeCity}</p>
-          <p><strong>Experi\xEAncia:</strong></p>
-          <div style="background: #f9f9f9; padding: 15px; border-radius: 5px; font-style: italic;">
-            ${safeExperience}
-          </div>
-          <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
-          <p style="font-size: 12px; color: #999;">Recebido em: ${(/* @__PURE__ */ new Date()).toLocaleString("pt-BR")}</p>
-        </div>
-      `
-    };
-    try {
-      if (cfg.is_enabled && cfg.pass) {
-        const transporter = createEmailTransporter(cfg);
-        await transporter.sendMail(mailOptions);
-        console.log("E-mail enviado com sucesso para contato.softdesk@gmail.com");
-      } else {
-        console.warn("Senha SMTP n\xE3o configurada ou envio desativado. Candidatura salva no banco Neon.");
+      const {
+        name,
+        email,
+        phone,
+        city,
+        pix_key,
+        languages,
+        specialties,
+        experience,
+        create_account,
+        password
+      } = req.body || {};
+      const cleanName = typeof name === "string" ? name.trim() : "";
+      const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPhone = typeof phone === "string" ? phone.trim() : "";
+      const cleanCity = typeof city === "string" ? city.trim() : "";
+      const cleanPixKey = typeof pix_key === "string" ? pix_key.trim() : "";
+      const cleanLanguages = typeof languages === "string" ? languages.trim() : "";
+      const cleanSpecialties = typeof specialties === "string" ? specialties.trim() : "";
+      const cleanExperience = typeof experience === "string" ? experience.trim() : "";
+      const wantsAccount = Boolean(create_account) && typeof password === "string" && password.length > 0;
+      if (!cleanName || !cleanEmail || !isValidEmail(cleanEmail) || !cleanCity || !cleanExperience) {
+        return res.status(400).json({
+          error: "Nome completo, e-mail v\xE1lido, cidade de atua\xE7\xE3o e resumo da experi\xEAncia s\xE3o obrigat\xF3rios."
+        });
       }
-      res.json({ success: true });
+      if (wantsAccount && password.length < 6) {
+        return res.status(400).json({ error: "A senha da conta de guia deve ter pelo menos 6 caracteres." });
+      }
+      let createdUser = null;
+      let authToken;
+      if (wantsAccount) {
+        const existingUser = await pool.query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1", [cleanEmail]);
+        if (existingUser.rows.length > 0) {
+          return res.status(400).json({
+            error: "Este e-mail j\xE1 possui uma conta na plataforma. Envie o cadastro sem criar nova senha ou entre na sua conta."
+          });
+        }
+        const hashedPassword = hashPasscodeScrypt(password);
+        const insertedUser = await pool.query(
+          `INSERT INTO users (name, email, password, role, city, phone, pix_key, languages, specialties, bio, verification_status, is_verified)
+           VALUES ($1, $2, $3, 'guide', $4, $5, $6, $7, $8, $9, 'pending', 0)
+           RETURNING ${SAFE_USER_RETURNING}`,
+          [
+            cleanName,
+            cleanEmail,
+            hashedPassword,
+            cleanCity,
+            cleanPhone || null,
+            cleanPixKey || null,
+            cleanLanguages || "Portugu\xEAs",
+            cleanSpecialties || null,
+            cleanExperience
+          ]
+        );
+        createdUser = insertedUser.rows[0] || null;
+        if (createdUser) {
+          authToken = signAuthToken(createdUser);
+        }
+      }
+      const insertedApp = await pool.query(
+        `INSERT INTO guide_applications (name, email, phone, city, pix_key, languages, specialties, experience, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+         RETURNING *`,
+        [
+          cleanName,
+          cleanEmail,
+          cleanPhone,
+          cleanCity,
+          cleanPixKey,
+          cleanLanguages,
+          cleanSpecialties,
+          cleanExperience
+        ]
+      );
+      const application = insertedApp.rows[0];
+      const email_notification = await sendGuideApplicationEmail(application, "submitted");
+      res.status(201).json({
+        success: true,
+        application,
+        email_notification,
+        ...createdUser ? { user: createdUser, auth_token: authToken } : {}
+      });
     } catch (error) {
-      console.error("Erro ao enviar e-mail:", error);
-      res.json({ success: true, warning: "Email delivery failed" });
+      console.error("Erro ao registrar candidatura de guia:", error);
+      res.status(500).json({ error: "Erro interno ao registrar cadastro de guia parceiro." });
+    }
+  });
+  app.post("/api/guide-application/:id/confirm", async (req, res) => {
+    try {
+      const appId = Number(req.params.id);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Identificador de candidatura inv\xE1lido." });
+      }
+      const existingRes = await pool.query("SELECT * FROM guide_applications WHERE id = $1 LIMIT 1", [appId]);
+      if (existingRes.rows.length === 0) {
+        return res.status(404).json({ error: "Cadastro de guia parceiro n\xE3o encontrado." });
+      }
+      const current = existingRes.rows[0];
+      const body = req.body || {};
+      const bodyEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (!bodyEmail || bodyEmail !== String(current.email || "").trim().toLowerCase()) {
+        return res.status(403).json({ error: "O e-mail informado n\xE3o confere com este cadastro." });
+      }
+      const nextName = typeof body.name === "string" && body.name.trim() ? body.name.trim() : current.name;
+      const nextPhone = body.phone !== void 0 ? String(body.phone || "").trim() : String(current.phone || "");
+      const nextCity = typeof body.city === "string" && body.city.trim() ? body.city.trim() : current.city;
+      const nextPixKey = body.pix_key !== void 0 ? String(body.pix_key || "").trim() : String(current.pix_key || "");
+      const nextLanguages = body.languages !== void 0 ? String(body.languages || "").trim() : String(current.languages || "");
+      const nextSpecialties = body.specialties !== void 0 ? String(body.specialties || "").trim() : String(current.specialties || "");
+      const nextExperience = typeof body.experience === "string" && body.experience.trim() ? body.experience.trim() : current.experience;
+      const updatedRes = await pool.query(
+        `UPDATE guide_applications
+         SET name = $1,
+             phone = $2,
+             city = $3,
+             pix_key = $4,
+             languages = $5,
+             specialties = $6,
+             experience = $7,
+             status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END,
+             confirmed_at = CURRENT_TIMESTAMP
+         WHERE id = $8
+         RETURNING *`,
+        [
+          nextName,
+          nextPhone,
+          nextCity,
+          nextPixKey,
+          nextLanguages,
+          nextSpecialties,
+          nextExperience,
+          appId
+        ]
+      );
+      const updatedApp = updatedRes.rows[0];
+      const authHeader = req.headers.authorization || "";
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const verified = token ? verifyAuthToken(token) : null;
+      if (verified && verified.role === "guide" && verified.email.toLowerCase() === bodyEmail) {
+        await pool.query(
+          `UPDATE users
+             SET name = $1, phone = $2, city = $3, pix_key = $4, languages = $5, specialties = $6, bio = $7
+             WHERE id = $8 AND role = 'guide'`,
+          [
+            nextName,
+            nextPhone || null,
+            nextCity,
+            nextPixKey || null,
+            nextLanguages || null,
+            nextSpecialties || null,
+            nextExperience,
+            verified.id
+          ]
+        ).catch(() => void 0);
+      }
+      const email_notification = await sendGuideApplicationEmail(updatedApp, "confirmed");
+      res.json({ success: true, application: updatedApp, email_notification });
+    } catch (error) {
+      console.error("Erro ao confirmar candidatura de guia:", error);
+      res.status(500).json({ error: "Erro interno ao confirmar dados do guia parceiro." });
     }
   });
   app.get("/api/admin/guide-applications", requireAdmin, async (req, res) => {
@@ -2744,21 +3040,35 @@ async function createApp(options) {
   });
   app.post("/api/admin/guide-applications", requireAdmin, async (req, res) => {
     try {
-      const { name, email, city, experience, status } = req.body || {};
+      const { name, email, phone, city, pix_key, languages, specialties, experience, status } = req.body || {};
       const cleanName = typeof name === "string" ? name.trim() : "";
       const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const cleanPhone = typeof phone === "string" ? phone.trim() : "";
       const cleanCity = typeof city === "string" ? city.trim() : "";
+      const cleanPixKey = typeof pix_key === "string" ? pix_key.trim() : "";
+      const cleanLanguages = typeof languages === "string" ? languages.trim() : "";
+      const cleanSpecialties = typeof specialties === "string" ? specialties.trim() : "";
       const cleanExp = typeof experience === "string" ? experience.trim() : "";
       if (!cleanName || !cleanEmail || !isValidEmail(cleanEmail) || !cleanCity) {
         return res.status(400).json({ error: "Nome, e-mail v\xE1lido e cidade s\xE3o obrigat\xF3rios." });
       }
-      const allowedAppStatuses = /* @__PURE__ */ new Set(["pending", "approved", "rejected"]);
+      const allowedAppStatuses = /* @__PURE__ */ new Set(["pending", "confirmed", "approved", "rejected"]);
       const safeStatus = allowedAppStatuses.has(String(status)) ? String(status) : "pending";
       const inserted = await pool.query(
-        `INSERT INTO guide_applications (name, email, city, experience, status)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO guide_applications (name, email, phone, city, pix_key, languages, specialties, experience, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING *`,
-        [cleanName, cleanEmail, cleanCity, cleanExp || "Cadastrado pela administra\xE7\xE3o", safeStatus]
+        [
+          cleanName,
+          cleanEmail,
+          cleanPhone,
+          cleanCity,
+          cleanPixKey,
+          cleanLanguages,
+          cleanSpecialties,
+          cleanExp || "Cadastrado pela administra\xE7\xE3o",
+          safeStatus
+        ]
       );
       res.status(201).json({ success: true, application: inserted.rows[0] });
     } catch (error) {
@@ -2777,22 +3087,37 @@ async function createApp(options) {
         return res.status(404).json({ error: "Candidatura n\xE3o encontrada" });
       }
       const cur = existing.rows[0];
-      const { name, email, city, experience, status } = req.body || {};
+      const { name, email, phone, city, pix_key, languages, specialties, experience, status } = req.body || {};
       const nextName = name !== void 0 ? String(name).trim() : cur.name;
       const nextEmail = email !== void 0 ? String(email).trim().toLowerCase() : cur.email;
+      const nextPhone = phone !== void 0 ? String(phone).trim() : String(cur.phone || "");
       const nextCity = city !== void 0 ? String(city).trim() : cur.city;
+      const nextPixKey = pix_key !== void 0 ? String(pix_key).trim() : String(cur.pix_key || "");
+      const nextLanguages = languages !== void 0 ? String(languages).trim() : String(cur.languages || "");
+      const nextSpecialties = specialties !== void 0 ? String(specialties).trim() : String(cur.specialties || "");
       const nextExp = experience !== void 0 ? String(experience).trim() : cur.experience;
-      const allowedAppStatuses = /* @__PURE__ */ new Set(["pending", "approved", "rejected"]);
+      const allowedAppStatuses = /* @__PURE__ */ new Set(["pending", "confirmed", "approved", "rejected"]);
       const nextStatus = status !== void 0 && allowedAppStatuses.has(String(status)) ? String(status) : cur.status;
       if (!nextName || !isValidEmail(nextEmail) || !nextCity) {
         return res.status(400).json({ error: "Nome, e-mail v\xE1lido e cidade s\xE3o obrigat\xF3rios." });
       }
       const updated = await pool.query(
         `UPDATE guide_applications
-         SET name = $1, email = $2, city = $3, experience = $4, status = $5
-         WHERE id = $6
+         SET name = $1, email = $2, phone = $3, city = $4, pix_key = $5, languages = $6, specialties = $7, experience = $8, status = $9
+         WHERE id = $10
          RETURNING *`,
-        [nextName, nextEmail, nextCity, nextExp, nextStatus, appId]
+        [
+          nextName,
+          nextEmail,
+          nextPhone,
+          nextCity,
+          nextPixKey,
+          nextLanguages,
+          nextSpecialties,
+          nextExp,
+          nextStatus,
+          appId
+        ]
       );
       res.json({ success: true, application: updated.rows[0] });
     } catch (error) {
@@ -2818,15 +3143,43 @@ async function createApp(options) {
   });
   app.post("/api/admin/guide-applications/:id/approve", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const appId = Number(req.params.id);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Identificador inv\xE1lido." });
+      }
       const result = await pool.query(
         "UPDATE guide_applications SET status = 'approved' WHERE id = $1 RETURNING *",
-        [id]
+        [appId]
       );
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Candidatura n\xE3o encontrada" });
       }
-      res.json({ success: true, application: result.rows[0] });
+      const application = result.rows[0];
+      const cleanEmail = String(application.email || "").trim().toLowerCase();
+      if (isValidEmail(cleanEmail)) {
+        await pool.query(
+          `UPDATE users
+             SET role = CASE WHEN role = 'traveler' THEN 'guide' ELSE role END,
+                 city = COALESCE(NULLIF(city, ''), $1),
+                 phone = COALESCE(NULLIF(phone, ''), $2),
+                 pix_key = COALESCE(NULLIF(pix_key, ''), $3),
+                 languages = COALESCE(NULLIF(languages, ''), $4),
+                 specialties = COALESCE(NULLIF(specialties, ''), $5),
+                 is_verified = CASE WHEN role IN ('guide', 'traveler') THEN 1 ELSE is_verified END,
+                 verification_status = CASE WHEN role IN ('guide', 'traveler') THEN 'verified' ELSE verification_status END
+             WHERE LOWER(email) = $6 AND role != 'admin'`,
+          [
+            application.city || null,
+            application.phone || null,
+            application.pix_key || null,
+            application.languages || null,
+            application.specialties || null,
+            cleanEmail
+          ]
+        ).catch(() => void 0);
+      }
+      const email_notification = await sendGuideApplicationEmail(application, "approved");
+      res.json({ success: true, application, email_notification });
     } catch (error) {
       console.error("Erro ao aprovar candidatura de guia:", error);
       res.status(500).json({ error: "Erro ao aprovar candidatura" });
@@ -2834,10 +3187,13 @@ async function createApp(options) {
   });
   app.post("/api/admin/guide-applications/:id/reject", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const appId = Number(req.params.id);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Identificador inv\xE1lido." });
+      }
       const result = await pool.query(
         "UPDATE guide_applications SET status = 'rejected' WHERE id = $1 RETURNING *",
-        [id]
+        [appId]
       );
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Candidatura n\xE3o encontrada" });

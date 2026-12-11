@@ -185,7 +185,6 @@ export function TourDetailModal({
 
   const isGuideUser =
     currentUser?.role === 'guide' ||
-    currentUser?.role === 'admin' ||
     (currentUser && Number(currentUser.id) === Number(tour.guide_id));
 
   const [currentTour, setCurrentTour] = useState<TourItem>(tour);
@@ -568,12 +567,6 @@ export function TourDetailModal({
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" aria-label="Guia Verificado" />
                   )}
                 </Link>
-                {currentTour.guide_cadastur && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-zinc-500 tabular-nums">Cadastur {currentTour.guide_cadastur}</span>
-                  </>
-                )}
               </div>
 
               <h1 className="text-2xl sm:text-4xl font-extrabold text-zinc-900 tracking-tight leading-tight">
