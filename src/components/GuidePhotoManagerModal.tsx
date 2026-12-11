@@ -22,6 +22,7 @@ interface GuidePhotoManagerModalProps {
     location: string;
     image_url?: string;
   };
+  authToken?: string | null;
   onClose: () => void;
   onPhotosUpdated: (updatedImageUrl: string) => void;
 }
@@ -55,6 +56,7 @@ const REGIONAL_PRESETS = [
 
 export function GuidePhotoManagerModal({
   tour,
+  authToken,
   onClose,
   onPhotosUpdated
 }: GuidePhotoManagerModalProps) {
@@ -69,13 +71,23 @@ export function GuidePhotoManagerModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const buildAuthHeaders = () => {
+    const h: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (authToken) h.Authorization = `Bearer ${authToken}`;
+    return h;
+  };
+
   // Helper to persist updated photos list to server
   const savePhotosToServer = async (newList: string[]) => {
     const updatedString = newList.join(',');
     try {
       const res = await fetch(`/api/tours/${tour.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(),
         body: JSON.stringify({ image_url: updatedString })
       });
       if (res.ok) {
@@ -109,7 +121,8 @@ export function GuidePhotoManagerModal({
 
         const res = await fetch('/api/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: buildAuthHeaders(),
           body: JSON.stringify({
             base64,
             filename: file.name,

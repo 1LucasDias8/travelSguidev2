@@ -112,6 +112,7 @@ export interface ReviewItem {
 interface TourDetailModalProps {
   tour: TourItem;
   currentUser?: { id: number; name: string; email?: string; role?: string; avatar?: string } | null;
+  authToken?: string | null;
   onClose: () => void;
   onReserve: (tour: TourItem) => void;
   onTourUpdated?: (updatedTour: TourItem) => void;
@@ -160,6 +161,7 @@ const REGIONAL_PHOTO_PRESETS = [
 export function TourDetailModal({
   tour,
   currentUser,
+  authToken,
   onClose,
   onReserve,
   onTourUpdated,
@@ -183,9 +185,11 @@ export function TourDetailModal({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [tour.id]);
 
-  const isGuideUser =
-    currentUser?.role === 'guide' ||
-    (currentUser && Number(currentUser.id) === Number(tour.guide_id));
+  const isGuideUser = Boolean(
+    currentUser &&
+    Number(currentUser.id) === Number(tour.guide_id) &&
+    currentUser.role === 'guide'
+  );
 
   const [currentTour, setCurrentTour] = useState<TourItem>(tour);
 
@@ -194,12 +198,22 @@ export function TourDetailModal({
     setPhotosList(getTourPhotosList(tour.image_url, tour.id, tour.location, tour.title));
   }, [tour]);
 
+  const buildAuthHeaders = () => {
+    const h: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (authToken) h.Authorization = `Bearer ${authToken}`;
+    return h;
+  };
+
   const saveUpdatedPhotos = async (newList: string[]) => {
     const updatedString = newList.join(',');
     try {
       const res = await fetch(`/api/tours/${currentTour.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(),
         body: JSON.stringify({ image_url: updatedString }),
       });
       if (res.ok) {
@@ -230,7 +244,8 @@ export function TourDetailModal({
 
         const res = await fetch('/api/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: buildAuthHeaders(),
           body: JSON.stringify({
             base64,
             filename: file.name,

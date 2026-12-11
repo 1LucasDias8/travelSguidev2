@@ -144,9 +144,17 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
+      const uploadHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        uploadHeaders.Authorization = `Bearer ${authToken}`;
+      }
       const res = await fetch('/api/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: uploadHeaders,
         body: JSON.stringify({ base64, filename: file.name, mimeType: file.type }),
       });
       const data = await res.json().catch(() => ({}));
@@ -189,7 +197,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
     setSaving(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
       if (authToken) {
         headers.Authorization = `Bearer ${authToken}`;
       }
@@ -216,6 +227,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
       const res = await fetch(`/api/users/${user.id}`, {
         method: 'PUT',
+        credentials: 'include',
         headers,
         body: JSON.stringify(payload),
       });

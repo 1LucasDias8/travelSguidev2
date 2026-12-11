@@ -10,7 +10,7 @@ interface FacebookAuthButtonProps {
   role: 'traveler' | 'guide';
   label: string;
   compact?: boolean;
-  onOAuthSuccess: (user: any, emailNotification?: any) => void;
+  onOAuthSuccess: (user: any, emailNotification?: any, authToken?: string) => void;
   onFallbackModal: () => void;
   onError?: (message: string) => void;
 }
@@ -75,7 +75,7 @@ export const FacebookAuthButton: React.FC<FacebookAuthButtonProps> = ({
       if (!data || typeof data !== 'object') return;
 
       if (data.type === 'FACEBOOK_OAUTH_SUCCESS' && data.user) {
-        onOAuthSuccess(data.user, data.email_notification);
+        onOAuthSuccess(data.user, data.email_notification, data.auth_token);
       } else if (data.type === 'FACEBOOK_OAUTH_ERROR') {
         onError?.(data.error || 'Não foi possível concluir a entrada com o Facebook.');
       }

@@ -41,13 +41,15 @@ interface RegisterPageUser {
   id: number;
   name: string;
   email: string;
-  role: 'traveler' | 'guide';
+  role: 'traveler' | 'guide' | 'admin';
   is_verified?: number;
   avatar?: string;
 }
 
 interface TourRegisterPageProps {
   user: RegisterPageUser | null;
+  authToken?: string | null;
+  onUserUpdated?: (updatedUser: any, token?: string) => void;
   mode?: 'create' | 'edit';
 }
 
@@ -174,7 +176,7 @@ const CANCELLATION_PRESETS = [
 
 type RegisterStep = 'info' | 'itinerary' | 'photos' | 'routes';
 
-export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProps) {
+export function TourRegisterPage({ user, authToken, onUserUpdated, mode = 'create' }: TourRegisterPageProps) {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
   const isEditing = mode === 'edit' && !!id;
@@ -182,6 +184,7 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
   const [activeStep, setActiveStep] = useState<RegisterStep>('info');
   const [initialLoading, setInitialLoading] = useState(isEditing);
   const [saving, setSaving] = useState(false);
+  const [becomingGuide, setBecomingGuide] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -524,9 +527,17 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
           reader.readAsDataURL(file);
         });
 
+        const uploadHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authToken) {
+          uploadHeaders['Authorization'] = `Bearer ${authToken}`;
+        }
         const res = await fetch('/api/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: uploadHeaders,
           body: JSON.stringify({
             base64,
             filename: file.name,
@@ -536,6 +547,9 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
         if (res.ok) {
           const data = await res.json();
           uploadedUrls.push(data.url);
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          setErrorMsg(errData.error || 'Erro ao enviar imagem. Verifique sua sessão de guia.');
         }
       }
       if (uploadedUrls.length > 0) {
@@ -652,9 +666,16 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
       const url = isEditing ? `/api/tours/${id}` : '/api/tours';
       const method = isEditing ? 'PUT' : 'POST';
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
       const res = await fetch(url, {
         method,
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           guide_id:
@@ -682,9 +703,14 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
         }),
       });
 
-      const resData = await res.json();
+      const resData = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg(resData.error || 'Erro ao salvar passeio.');
+        setErrorMsg(
+          resData.error ||
+            (res.status === 401
+              ? 'Sessão expirada. Entre novamente como guia para salvar o passeio.'
+              : 'Erro ao salvar passeio.')
+        );
         return;
       }
 
@@ -705,8 +731,41 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
     }
   };
 
+  const handleBecomeGuide = async () => {
+    setBecomingGuide(true);
+    setErrorMsg('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/auth/become-guide', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Não foi possível ativar o perfil de guia nesta conta.');
+        return;
+      }
+      const { auth_token: nextToken, ...cleanUser } = data;
+      onUserUpdated?.(cleanUser, nextToken);
+    } catch (err) {
+      console.error(err);
+      setErrorMsg('Erro de conexão ao ativar perfil de guia.');
+    } finally {
+      setBecomingGuide(false);
+    }
+  };
+
   // Access guard for non-guides
   if (!user || user.role !== 'guide') {
+    const redirectTarget = isEditing && id ? `/editar-passeio/${id}` : '/cadastrar-passeio';
+    const encodedRedirect = encodeURIComponent(redirectTarget);
     return (
       <div className="max-w-lg mx-auto px-4 py-20 text-center space-y-6">
         <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto border border-blue-100">
@@ -716,23 +775,66 @@ export function TourRegisterPage({ user, mode = 'create' }: TourRegisterPageProp
           <h1 className="text-2xl font-bold text-zinc-900">Cadastro de Passeios</h1>
           <p className="text-sm text-zinc-600 leading-relaxed">
             {user
-              ? 'Sua conta atual está configurada como Viajante. Entre com uma conta de Guia Parceiro para cadastrar novos passeios, roteiros, fotos e rotas.'
-              : 'Faça login com sua conta de Guia Parceiro para acessar o editor completo de passeios, roteiro, fotos e rotas.'}
+              ? 'Sua conta atual está configurada como Viajante. Ative o perfil de Guia nesta conta ou entre com uma conta de Guia para cadastrar novos passeios, roteiros, fotos e rotas.'
+              : 'Entre com sua conta de Guia ou faça seu cadastro gratuito para criar e publicar passeios com roteiro, fotos e mapa.'}
           </p>
         </div>
-        <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <Link
-            to="/login"
-            className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-sm transition-colors whitespace-nowrap"
-          >
-            Entrar como Guia
-          </Link>
-          <Link
-            to="/register-guide"
-            className="px-6 py-3 border border-zinc-200 hover:bg-zinc-50 text-zinc-800 font-semibold rounded-xl text-sm transition-colors whitespace-nowrap"
-          >
-            Quero ser Guia Parceiro
-          </Link>
+        {errorMsg && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center justify-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        <div className="flex flex-col gap-3">
+          {user ? (
+            <>
+              <button
+                type="button"
+                onClick={handleBecomeGuide}
+                disabled={becomingGuide}
+                className="w-full px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold rounded-xl text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {becomingGuide ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Ativando Perfil de Guia...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Ativar Perfil de Guia nesta Conta</span>
+                  </>
+                )}
+              </button>
+              <Link
+                to={`/login?role=guide&redirect=${encodedRedirect}`}
+                className="w-full px-6 py-3 border border-zinc-200 hover:bg-zinc-50 text-zinc-800 font-semibold rounded-xl text-sm transition-colors"
+              >
+                Entrar com Outra Conta de Guia
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link
+                to={`/login?role=guide&redirect=${encodedRedirect}`}
+                className="w-full px-6 py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-sm transition-colors"
+              >
+                Entrar como Guia
+              </Link>
+              <Link
+                to={`/register?role=guide&redirect=${encodedRedirect}`}
+                className="w-full px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm transition-colors"
+              >
+                Criar Conta de Guia Rápida
+              </Link>
+              <Link
+                to="/register-guide"
+                className="w-full px-6 py-3 border border-zinc-200 hover:bg-zinc-50 text-zinc-800 font-semibold rounded-xl text-sm transition-colors"
+              >
+                Cadastro Completo de Guia Parceiro
+              </Link>
+            </>
+          )}
         </div>
       </div>
     );

@@ -819,6 +819,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
   }
 
   const app = express();
+  app.set("trust proxy", 1);
 
   // Static uploads directory & Network DB media serving (read-only safe on Vercel)
   const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(projectRoot, "uploads");
@@ -952,10 +953,108 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   };
 
-  const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const SESSION_COOKIE_NAME = "travelsguide_session";
+
+  const parseCookies = (cookieHeader: string | undefined): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!cookieHeader || typeof cookieHeader !== "string") return out;
+    for (const part of cookieHeader.split(";")) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const key = part.slice(0, eqIdx).trim();
+      const rawVal = part.slice(eqIdx + 1).trim();
+      try {
+        out[key] = decodeURIComponent(rawVal);
+      } catch {
+        out[key] = rawVal;
+      }
+    }
+    return out;
+  };
+
+  const isHttpsRequest = (req: express.Request) => {
+    const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+    return Boolean(req.secure || forwardedProto === "https" || process.env.NODE_ENV === "production" || isVercel);
+  };
+
+  const setSessionCookie = (req: express.Request, res: express.Response, token: string) => {
+    const https = isHttpsRequest(req);
+    const parts = [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      "Path=/",
+      "HttpOnly",
+      "Max-Age=86400",
+      https ? "SameSite=None" : "SameSite=Lax",
+    ];
+    if (https) {
+      parts.push("Secure");
+      parts.push("Partitioned");
+    }
+    res.setHeader("Set-Cookie", parts.join("; "));
+  };
+
+  const clearSessionCookie = (req: express.Request, res: express.Response) => {
+    const https = isHttpsRequest(req);
+    const parts = [
+      `${SESSION_COOKIE_NAME}=`,
+      "Path=/",
+      "HttpOnly",
+      "Max-Age=0",
+      "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      https ? "SameSite=None" : "SameSite=Lax",
+    ];
+    if (https) {
+      parts.push("Secure");
+      parts.push("Partitioned");
+    }
+    res.setHeader("Set-Cookie", parts.join("; "));
+  };
+
+  const hasValidSameOriginOrCsrfHeader = (req: express.Request) => {
+    const xRequestedWith = String(req.headers["x-requested-with"] || "").trim();
+    if (xRequestedWith) return true;
+    const originHeader = String(req.headers.origin || "").trim();
+    const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    if (originHeader && expectedHost) {
+      try {
+        return new URL(originHeader).host.toLowerCase() === expectedHost;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const getAuthenticatedUserFromReq = (req: express.Request) => {
     const authHeader = req.headers.authorization || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-    const verified = verifyAuthToken(token);
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    if (bearerToken) {
+      return verifyAuthToken(bearerToken);
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (!cookieToken) return null;
+    const isMutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase());
+    if (isMutating && !hasValidSameOriginOrCsrfHeader(req)) {
+      return null;
+    }
+    return verifyAuthToken(cookieToken);
+  };
+
+  const requireAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const verified = getAuthenticatedUserFromReq(req);
+    if (!verified) {
+      return res.status(401).json({ error: "Sessão não autenticada. Faça login para continuar." });
+    }
+    (req as any).authUser = verified;
+    next();
+  };
+
+  const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const verified = getAuthenticatedUserFromReq(req);
     if (!verified || verified.role !== "admin") {
       return res.status(401).json({ error: "Sessão administrativa não autenticada. Confirme sua senha de administrador." });
     }
@@ -1098,20 +1197,16 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.put("/api/users/:id", async (req, res) => {
+  app.put("/api/users/:id", requireAuth, async (req, res) => {
     try {
       const userId = Number(req.params.id);
       if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ error: "Identificador de usuário inválido." });
       }
 
-      const authHeader = req.headers.authorization || "";
-      let callerToken: { id: number; email: string; role: string } | null = null;
-      if (authHeader.startsWith("Bearer ")) {
-        callerToken = verifyAuthToken(authHeader.slice(7).trim());
-        if (!callerToken || (callerToken.role !== "admin" && Number(callerToken.id) !== userId)) {
-          return res.status(403).json({ error: "Você não tem permissão para editar este perfil." });
-        }
+      const callerToken = (req as any).authUser as { id: number; email: string; role: string };
+      if (callerToken.role !== "admin" && Number(callerToken.id) !== userId) {
+        return res.status(403).json({ error: "Você não tem permissão para editar este perfil." });
       }
 
       const {
@@ -2117,6 +2212,81 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     };
   };
 
+  app.get("/api/auth/me", async (req, res) => {
+    try {
+      const verified = getAuthenticatedUserFromReq(req);
+      if (!verified) {
+        return res.status(401).json({ error: "Sessão não autenticada." });
+      }
+      const result = await pool.query(
+        `SELECT ${SAFE_USER_RETURNING} FROM users WHERE id = $1 LIMIT 1`,
+        [Number(verified.id)]
+      );
+      if (result.rows.length === 0) {
+        clearSessionCookie(req, res);
+        return res.status(401).json({ error: "Usuário não encontrado." });
+      }
+      const user = result.rows[0];
+      const auth_token = signAuthToken(user as { id: number; email: string; role: string });
+      res.json({ user, auth_token });
+    } catch (error) {
+      console.error("Erro ao validar sessão atual:", error);
+      res.status(500).json({ error: "Erro ao verificar sessão" });
+    }
+  });
+
+  app.post("/api/logout", (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ success: true });
+  });
+
+  app.post("/api/auth/become-guide", requireAuth, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      const existingRes = await pool.query(
+        `SELECT ${SAFE_USER_RETURNING} FROM users WHERE id = $1 LIMIT 1`,
+        [Number(authUser.id)]
+      );
+      if (existingRes.rows.length === 0) {
+        return res.status(404).json({ error: "Conta não encontrada." });
+      }
+      const current = existingRes.rows[0];
+      if (current.role === "admin") {
+        return res.status(403).json({ error: "Contas administrativas não podem ser convertidas aqui." });
+      }
+
+      const { city, phone, pix_key, languages, specialties, bio } = req.body || {};
+      const updatedRes = await pool.query(
+        `UPDATE users
+         SET role = 'guide',
+             city = COALESCE(NULLIF($1, ''), city),
+             phone = COALESCE(NULLIF($2, ''), phone),
+             pix_key = COALESCE(NULLIF($3, ''), pix_key),
+             languages = COALESCE(NULLIF($4, ''), languages, 'Português'),
+             specialties = COALESCE(NULLIF($5, ''), specialties),
+             bio = COALESCE(NULLIF($6, ''), bio)
+         WHERE id = $7
+         RETURNING ${SAFE_USER_RETURNING}`,
+        [
+          typeof city === "string" ? city.trim() : "",
+          typeof phone === "string" ? phone.trim() : "",
+          typeof pix_key === "string" ? pix_key.trim() : "",
+          typeof languages === "string" ? languages.trim() : "",
+          typeof specialties === "string" ? specialties.trim() : "",
+          typeof bio === "string" ? bio.trim() : "",
+          current.id,
+        ]
+      );
+      const updatedUser = updatedRes.rows[0];
+      const auth_token = signAuthToken(updatedUser as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
+      res.json({ ...updatedUser, auth_token });
+    } catch (error) {
+      console.error("Erro ao ativar perfil de guia:", error);
+      res.status(500).json({ error: "Erro ao ativar perfil de guia." });
+    }
+  });
+
   app.post("/api/login", async (req, res) => {
     try {
       const { email, password } = req.body || {};
@@ -2136,8 +2306,13 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       if (!verifyUserPassword(cleanPass, rawUser.password)) {
         return res.status(401).json({ error: "E-mail ou senha incorretos." });
       }
+      if (!isScryptHash(rawUser.password)) {
+        const upgradedHash = hashPasscodeScrypt(cleanPass);
+        await pool.query("UPDATE users SET password = $1 WHERE id = $2", [upgradedHash, rawUser.id]).catch(() => {});
+      }
       const user = stripPasswordField(rawUser);
       const auth_token = signAuthToken(user as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
       res.json({ ...user, auth_token });
     } catch (error) {
       console.error("Erro no login:", error);
@@ -2175,6 +2350,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       }
       const adminUser = stripPasswordField(rawUser);
       const auth_token = signAuthToken(adminUser as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
       res.json({ ...adminUser, auth_token });
     } catch (error) {
       console.error("Erro ao verificar sessão administrativa:", error);
@@ -2183,7 +2359,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
   });
 
   app.post("/api/register", async (req, res) => {
-    const { name, email, password, role } = req.body;
+    const { name, email, password, role } = req.body || {};
     const cleanName = typeof name === "string" ? name.trim() : "";
     const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
     const cleanPassword = typeof password === "string" ? password : "";
@@ -2195,6 +2371,9 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     if (!isValidEmail(cleanEmail)) {
       return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
     }
+    if (cleanPassword.length < 6 || cleanPassword.length > 128) {
+      return res.status(400).json({ error: "A senha deve ter pelo menos 6 caracteres." });
+    }
 
     try {
       const hashedPassword = hashPasscodeScrypt(cleanPassword);
@@ -2203,13 +2382,15 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         [cleanName, cleanEmail, hashedPassword, safeRole]
       );
       const user = result.rows[0];
+      const auth_token = signAuthToken(user as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
       const email_notification = await sendWelcomeEmail({
         userId: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
       });
-      res.json({ ...user, email_notification });
+      res.json({ ...user, auth_token, email_notification });
     } catch (error: any) {
       if (error.code === "23505") {
         res.status(400).json({ error: "E-mail já cadastrado na plataforma." });
@@ -2228,34 +2409,49 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
     const allowedProviders = new Set(["google", "apple", "facebook", "social"]);
     const safeProvider = allowedProviders.has(String(provider)) ? String(provider) : "social";
+    const requestedRole = role === "guide" ? "guide" : "traveler";
 
     try {
-      // Check if user already exists
       const existing = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE LOWER(email) = $1`, [cleanEmail]);
       if (existing.rows.length > 0) {
         let user = existing.rows[0];
-        // Update avatar/provider if provided
-        if ((avatar && !user.avatar) || !user.provider) {
+        if (user.role === "admin") {
+          return res.status(403).json({ error: "Use e-mail e senha para contas administrativas." });
+        }
+        if (user.provider === "local" || !user.provider) {
+          return res.status(409).json({
+            error: "Este e-mail já possui conta com senha. Entre usando seu e-mail e senha.",
+          });
+        }
+        const shouldUpgradeToGuide = requestedRole === "guide" && user.role === "traveler";
+        if ((avatar && !user.avatar) || !user.provider || shouldUpgradeToGuide) {
           const updateRes = await pool.query(
-            `UPDATE users SET avatar = COALESCE(NULLIF(avatar, ''), $1), provider = COALESCE(NULLIF(provider, ''), $2) WHERE id = $3 RETURNING ${SAFE_USER_RETURNING}`,
-            [avatar || "", safeProvider, user.id]
+            `UPDATE users
+             SET avatar = COALESCE(NULLIF(avatar, ''), $1),
+                 provider = COALESCE(NULLIF(provider, ''), $2),
+                 role = CASE WHEN $3 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END
+             WHERE id = $4
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [avatar || "", safeProvider, requestedRole, user.id]
           );
           user = updateRes.rows[0];
         }
-        const auth_token = user.role === "admin" ? signAuthToken(user) : undefined;
-        return res.json(auth_token ? { ...user, auth_token } : user);
+        const auth_token = signAuthToken(user as { id: number; email: string; role: string });
+        setSessionCookie(req, res, auth_token);
+        return res.json({ ...user, auth_token });
       }
 
       // If user does not exist, create new user with chosen role
       const userName = (typeof name === "string" && name.trim()) || cleanEmail.split("@")[0];
-      const safeRole = role === "guide" ? "guide" : "traveler";
-      const dummyPassword = `oauth_${safeProvider}_${crypto.randomBytes(20).toString("hex")}`;
+      const dummyPassword = hashPasscodeScrypt(`oauth_${safeProvider}_${crypto.randomBytes(20).toString("hex")}`);
       const result = await pool.query(
         `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${SAFE_USER_RETURNING}`,
-        [userName, cleanEmail, dummyPassword, safeRole, safeProvider, avatar || ""]
+        [userName, cleanEmail, dummyPassword, requestedRole, safeProvider, avatar || ""]
       );
 
       const newUser = result.rows[0];
+      const auth_token = signAuthToken(newUser as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
       const email_notification = await sendWelcomeEmail({
         userId: newUser.id,
         name: newUser.name,
@@ -2263,7 +2459,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         role: newUser.role,
       });
 
-      res.json({ ...newUser, email_notification });
+      res.json({ ...newUser, auth_token, email_notification });
     } catch (error: any) {
       console.error("Erro na autenticação social:", error);
       res.status(500).json({ error: "Erro interno no servidor ao processar autenticação social" });
@@ -2399,15 +2595,27 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
       if (existing.rows.length > 0) {
         connectedUser = existing.rows[0];
-        if ((fbAvatar && !connectedUser.avatar) || !connectedUser.provider) {
+        if (connectedUser.role === "admin") {
+          return renderPopupResult(
+            { type: "FACEBOOK_OAUTH_ERROR", error: "Use e-mail e senha para contas administrativas." },
+            "Acesso não permitido por login social."
+          );
+        }
+        const upgradeRole = verifiedState.role === "guide" && connectedUser.role === "traveler";
+        if ((fbAvatar && !connectedUser.avatar) || !connectedUser.provider || upgradeRole) {
           const upd = await pool.query(
-            `UPDATE users SET avatar = COALESCE(NULLIF(avatar, ''), $1), provider = COALESCE(NULLIF(provider, ''), 'facebook') WHERE id = $2 RETURNING ${SAFE_USER_RETURNING}`,
-            [fbAvatar, connectedUser.id]
+            `UPDATE users
+             SET avatar = COALESCE(NULLIF(avatar, ''), $1),
+                 provider = COALESCE(NULLIF(provider, ''), 'facebook'),
+                 role = CASE WHEN $2 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END
+             WHERE id = $3
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [fbAvatar, verifiedState.role, connectedUser.id]
           );
           connectedUser = upd.rows[0];
         }
       } else {
-        const dummyPassword = `oauth_facebook_${crypto.randomBytes(24).toString("hex")}`;
+        const dummyPassword = hashPasscodeScrypt(`oauth_facebook_${crypto.randomBytes(24).toString("hex")}`);
         const insertRes = await pool.query(
           `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, 'facebook', $5) RETURNING ${SAFE_USER_RETURNING}`,
           [fbName, fbEmail, dummyPassword, verifiedState.role, fbAvatar]
@@ -2421,10 +2629,14 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         });
       }
 
+      const auth_token = signAuthToken(connectedUser as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
+
       return renderPopupResult(
         {
           type: "FACEBOOK_OAUTH_SUCCESS",
           user: connectedUser,
+          auth_token,
           email_notification,
         },
         "Conta Facebook conectada com sucesso! Redirecionando..."
@@ -2509,25 +2721,35 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.post("/api/tours", async (req, res) => {
+  app.post("/api/tours", requireAuth, async (req, res) => {
     try {
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      if (authUser.role !== "guide" && authUser.role !== "admin") {
+        return res.status(403).json({ error: "Apenas contas de Guia Parceiro podem cadastrar passeios." });
+      }
+
       const {
         guide_id, title, description, price, location, address, lat, lng,
         available_dates, available_times, image_url, itinerary_details,
         category, duration, difficulty, max_group_size, tour_languages,
         cancellation_policy, accessibility_info
-      } = req.body;
-      if (!guide_id || !title || !price || !location) {
-        return res.status(400).json({ error: "Título, preço, localização e guia são obrigatórios." });
+      } = req.body || {};
+
+      const cleanTitle = typeof title === "string" ? title.trim() : "";
+      const cleanLocation = typeof location === "string" ? location.trim() : "";
+      const parsedPrice = Number(price);
+
+      if (!cleanTitle || !cleanLocation || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+        return res.status(400).json({ error: "Título, localização e preço válido são obrigatórios." });
       }
 
       // Default fallback scenic image if none provided
       const defaultImg =
-        image_url && image_url.trim() !== ""
+        typeof image_url === "string" && image_url.trim() !== ""
           ? image_url.trim()
           : `/uploads/praia_aguas_cristalinas.jpg`;
 
-      const tourAddress = address && address.trim() !== "" ? address.trim() : location;
+      const tourAddress = typeof address === "string" && address.trim() !== "" ? address.trim() : cleanLocation;
       const tourLat = lat !== undefined && lat !== null && lat !== "" ? Number(lat) : null;
       const tourLng = lng !== undefined && lng !== null && lng !== "" ? Number(lng) : null;
 
@@ -2545,14 +2767,22 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         ? Number(max_group_size)
         : (itineraryObj?.max_group_size ? Number(itineraryObj.max_group_size) : null);
 
+      const targetGuideId =
+        authUser.role === "admin" && guide_id && Number.isInteger(Number(guide_id))
+          ? Number(guide_id)
+          : Number(authUser.id);
+
       const guideRes = await pool.query(
-        "SELECT id, name, is_verified, pix_key, avatar, cadastur, city FROM users WHERE id = $1",
-        [Number(guide_id)]
+        "SELECT id, name, role, is_verified, pix_key, avatar, cadastur, city FROM users WHERE id = $1",
+        [targetGuideId]
       );
       if (guideRes.rows.length === 0) {
         return res.status(401).json({ error: "Conta de guia não encontrada. Por favor, faça login novamente." });
       }
       const guide = guideRes.rows[0];
+      if (guide.role !== "guide" && authUser.role !== "admin") {
+        return res.status(403).json({ error: "Sua conta precisa estar configurada como Guia para criar passeios." });
+      }
 
       const result = await pool.query(
         `INSERT INTO tours (
@@ -2563,7 +2793,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
          RETURNING *`,
         [
-          guide.id, title, description || "", Number(price), location, tourAddress, tourLat, tourLng,
+          guide.id, cleanTitle, description || "", parsedPrice, cleanLocation, tourAddress, tourLat, tourLng,
           available_dates || "", available_times || "", defaultImg, category || null,
           resolvedDuration, resolvedDifficulty, resolvedMaxGroup, tour_languages || null,
           cancellation_policy || null, accessibility_info || null, serializedItinerary
@@ -2592,20 +2822,17 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.put("/api/tours/:id", async (req, res) => {
+  app.put("/api/tours/:id", requireAuth, async (req, res) => {
     try {
       const { id } = req.params;
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      const isAdminRequest = authUser.role === "admin";
       const {
         guide_id, title, description, price, location, address, lat, lng,
         available_dates, available_times, image_url, itinerary_details,
         category, duration, difficulty, max_group_size, tour_languages,
         cancellation_policy, accessibility_info
-      } = req.body;
-
-      const authHeader = req.headers.authorization || "";
-      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-      const verifiedAdmin = verifyAuthToken(bearerToken);
-      const isAdminRequest = Boolean(verifiedAdmin && verifiedAdmin.role === "admin");
+      } = req.body || {};
 
       const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
       if (tourRes.rows.length === 0) {
@@ -2613,7 +2840,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       }
       const tour = tourRes.rows[0];
 
-      if (!isAdminRequest && guide_id && Number(tour.guide_id) !== Number(guide_id)) {
+      if (!isAdminRequest && Number(tour.guide_id) !== Number(authUser.id)) {
         return res.status(403).json({ error: "Você não tem permissão para editar este passeio." });
       }
 
@@ -2713,14 +2940,11 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.delete("/api/tours/:id", async (req, res) => {
+  app.delete("/api/tours/:id", requireAuth, async (req, res) => {
     try {
       const { id } = req.params;
-      const { guide_id } = req.query;
-      const authHeader = req.headers.authorization || "";
-      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-      const verifiedAdmin = verifyAuthToken(bearerToken);
-      const isAdminRequest = Boolean(verifiedAdmin && verifiedAdmin.role === "admin");
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      const isAdminRequest = authUser.role === "admin";
 
       const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
       if (tourRes.rows.length === 0) {
@@ -2728,7 +2952,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       }
       const tour = tourRes.rows[0];
 
-      if (!isAdminRequest && guide_id && Number(tour.guide_id) !== Number(guide_id)) {
+      if (!isAdminRequest && Number(tour.guide_id) !== Number(authUser.id)) {
         return res.status(403).json({ error: "Você não tem permissão para excluir este passeio." });
       }
 
@@ -3280,32 +3504,71 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       let authToken: string | undefined;
 
       if (wantsAccount) {
-        const existingUser = await pool.query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1", [cleanEmail]);
-        if (existingUser.rows.length > 0) {
-          return res.status(400).json({
-            error: "Este e-mail já possui uma conta na plataforma. Envie o cadastro sem criar nova senha ou entre na sua conta.",
-          });
-        }
-        const hashedPassword = hashPasscodeScrypt(password);
-        const insertedUser = await pool.query(
-          `INSERT INTO users (name, email, password, role, city, phone, pix_key, languages, specialties, bio, verification_status, is_verified)
-           VALUES ($1, $2, $3, 'guide', $4, $5, $6, $7, $8, $9, 'pending', 0)
-           RETURNING ${SAFE_USER_RETURNING}`,
-          [
-            cleanName,
-            cleanEmail,
-            hashedPassword,
-            cleanCity,
-            cleanPhone || null,
-            cleanPixKey || null,
-            cleanLanguages || "Português",
-            cleanSpecialties || null,
-            cleanExperience,
-          ]
+        const existingUser = await pool.query(
+          `SELECT ${SAFE_USER_RETURNING}, password FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+          [cleanEmail]
         );
-        createdUser = insertedUser.rows[0] || null;
-        if (createdUser) {
-          authToken = signAuthToken(createdUser as { id: number; email: string; role: string });
+        if (existingUser.rows.length > 0) {
+          const rawExisting = existingUser.rows[0];
+          if (rawExisting.role === "admin") {
+            return res.status(403).json({ error: "Esta conta administrativa não pode ser convertida por aqui." });
+          }
+          if (!verifyUserPassword(password, rawExisting.password)) {
+            return res.status(401).json({
+              error: "Este e-mail já possui conta. Informe sua senha atual correta para ativar o perfil de Guia ou faça login.",
+            });
+          }
+          const upgradedRes = await pool.query(
+            `UPDATE users
+             SET role = 'guide',
+                 name = $1,
+                 city = $2,
+                 phone = COALESCE(NULLIF($3, ''), phone),
+                 pix_key = COALESCE(NULLIF($4, ''), pix_key),
+                 languages = COALESCE(NULLIF($5, ''), languages, 'Português'),
+                 specialties = COALESCE(NULLIF($6, ''), specialties),
+                 bio = $7
+             WHERE id = $8
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [
+              cleanName,
+              cleanCity,
+              cleanPhone,
+              cleanPixKey,
+              cleanLanguages,
+              cleanSpecialties,
+              cleanExperience,
+              rawExisting.id,
+            ]
+          );
+          createdUser = upgradedRes.rows[0] || null;
+          if (createdUser) {
+            authToken = signAuthToken(createdUser as { id: number; email: string; role: string });
+            setSessionCookie(req, res, authToken);
+          }
+        } else {
+          const hashedPassword = hashPasscodeScrypt(password);
+          const insertedUser = await pool.query(
+            `INSERT INTO users (name, email, password, role, city, phone, pix_key, languages, specialties, bio, verification_status, is_verified)
+             VALUES ($1, $2, $3, 'guide', $4, $5, $6, $7, $8, $9, 'pending', 0)
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [
+              cleanName,
+              cleanEmail,
+              hashedPassword,
+              cleanCity,
+              cleanPhone || null,
+              cleanPixKey || null,
+              cleanLanguages || "Português",
+              cleanSpecialties || null,
+              cleanExperience,
+            ]
+          );
+          createdUser = insertedUser.rows[0] || null;
+          if (createdUser) {
+            authToken = signAuthToken(createdUser as { id: number; email: string; role: string });
+            setSessionCookie(req, res, authToken);
+          }
         }
       }
 
@@ -4608,10 +4871,10 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
   });
 
   // --- Photo Upload & Guide Photo Management API (Persisted in Neon PostgreSQL) ---
-  app.post("/api/upload", async (req, res) => {
+  app.post("/api/upload", requireAuth, async (req, res) => {
     try {
-      const { base64, mimeType } = req.body;
-      if (!base64) {
+      const { base64, mimeType } = req.body || {};
+      if (!base64 || typeof base64 !== "string") {
         return res.status(400).json({ error: "Dados da imagem não fornecidos" });
       }
 
@@ -4659,11 +4922,12 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.post("/api/tours/:id/photos", async (req, res) => {
+  app.post("/api/tours/:id/photos", requireAuth, async (req, res) => {
     try {
       const { id } = req.params;
-      const { photo_url } = req.body;
-      if (!photo_url || !photo_url.trim()) {
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      const { photo_url } = req.body || {};
+      if (!photo_url || typeof photo_url !== "string" || !photo_url.trim()) {
         return res.status(400).json({ error: "URL da foto é obrigatória" });
       }
 
@@ -4672,6 +4936,9 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         return res.status(404).json({ error: "Passeio não encontrado" });
       }
       const tour = tourRes.rows[0];
+      if (authUser.role !== "admin" && Number(tour.guide_id) !== Number(authUser.id)) {
+        return res.status(403).json({ error: "Você não tem permissão para gerenciar fotos deste passeio." });
+      }
 
       const currentPhotos = tour.image_url ? tour.image_url.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
       if (!currentPhotos.includes(photo_url.trim())) {
@@ -4687,19 +4954,23 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     }
   });
 
-  app.delete("/api/tours/:id/photos", async (req, res) => {
+  app.delete("/api/tours/:id/photos", requireAuth, async (req, res) => {
     try {
       const { id } = req.params;
-      const { photo_url } = req.body;
+      const authUser = (req as any).authUser as { id: number; email: string; role: string };
+      const { photo_url } = req.body || {};
 
       const tourRes = await pool.query("SELECT * FROM tours WHERE id = $1", [id]);
       if (tourRes.rows.length === 0) {
         return res.status(404).json({ error: "Passeio não encontrado" });
       }
       const tour = tourRes.rows[0];
+      if (authUser.role !== "admin" && Number(tour.guide_id) !== Number(authUser.id)) {
+        return res.status(403).json({ error: "Você não tem permissão para remover fotos deste passeio." });
+      }
 
       let currentPhotos = tour.image_url ? tour.image_url.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
-      currentPhotos = currentPhotos.filter((p: string) => p !== photo_url?.trim());
+      currentPhotos = currentPhotos.filter((p: string) => p !== (typeof photo_url === "string" ? photo_url.trim() : ""));
 
       const updatedImageUrl = currentPhotos.join(",");
       await pool.query("UPDATE tours SET image_url = $1 WHERE id = $2", [updatedImageUrl, id]);

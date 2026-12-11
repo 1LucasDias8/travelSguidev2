@@ -221,7 +221,11 @@ const SocialAuthModal = ({ provider, role, mode, onClose, onSuccess }: SocialAut
 
       const res = await fetch('/api/auth/social', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           name: selectedName,
           email: emailToUse,
@@ -563,7 +567,7 @@ const AuthRequiredModal = ({ tour, onClose, onSuccess }: AuthRequiredModalProps)
               role="traveler"
               label="Continuar com Facebook"
               compact={true}
-              onOAuthSuccess={(u) => handleSocialSuccess(u)}
+              onOAuthSuccess={(u, _notif, tok) => handleSocialSuccess(u, _notif, tok)}
               onFallbackModal={() => setSocialModalProvider('facebook')}
               onError={(msg) => setSocialAuthError(msg)}
             />
@@ -792,9 +796,14 @@ const Navbar = ({
                   </div>
                 )}
                 {user.role === 'traveler' && (
-                  <Link to="/my-bookings" className="text-zinc-600 hover:text-blue-600 font-semibold text-sm transition-colors">
-                    {t('my_bookings')}
-                  </Link>
+                  <div className="flex items-center gap-4">
+                    <Link to="/my-bookings" className="text-zinc-600 hover:text-blue-600 font-semibold text-sm transition-colors whitespace-nowrap">
+                      {t('my_bookings')}
+                    </Link>
+                    <Link to="/register-guide" className="text-emerald-700 hover:text-emerald-800 font-bold text-xs bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-full transition-colors whitespace-nowrap">
+                      Quero ser Guia
+                    </Link>
+                  </div>
                 )}
                 <div className="flex items-center gap-3 pl-2 border-l border-zinc-200">
                   <button
@@ -844,9 +853,17 @@ const Navbar = ({
                 </div>
               </>
             ) : (
-              <Link to="/login" className="bg-blue-600 text-white px-5 py-2 rounded-full font-semibold text-sm hover:bg-blue-700 transition-all shadow-md">
-                {t('login')}
-              </Link>
+              <div className="flex items-center gap-2 shrink-0">
+                <Link
+                  to="/register?role=guide"
+                  className="text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-4 py-2 rounded-full font-bold text-xs transition-all whitespace-nowrap"
+                >
+                  Seja Guia
+                </Link>
+                <Link to="/login" className="bg-blue-600 text-white px-5 py-2 rounded-full font-semibold text-sm hover:bg-blue-700 transition-all shadow-md whitespace-nowrap">
+                  {t('login')}
+                </Link>
+              </div>
             )}
           </div>
 
@@ -985,9 +1002,14 @@ const Navbar = ({
                     </div>
                   )}
                   {user.role === 'traveler' && (
-                    <Link to="/my-bookings" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
-                      {t('my_bookings')}
-                    </Link>
+                    <div className="space-y-2">
+                      <Link to="/my-bookings" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
+                        {t('my_bookings')}
+                      </Link>
+                      <Link to="/register-guide" className="block text-emerald-700 font-bold text-sm" onClick={() => setIsOpen(false)}>
+                        Quero ser Guia Parceiro
+                      </Link>
+                    </div>
                   )}
                   <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
                     <button
@@ -1023,9 +1045,14 @@ const Navbar = ({
                   </div>
                 </>
               ) : (
-                <Link to="/login" className="block bg-blue-600 text-white px-6 py-2.5 rounded-full text-center font-semibold" onClick={() => setIsOpen(false)}>
-                  {t('login')}
-                </Link>
+                <div className="space-y-2">
+                  <Link to="/login" className="block bg-blue-600 text-white px-6 py-2.5 rounded-full text-center font-semibold" onClick={() => setIsOpen(false)}>
+                    {t('login')}
+                  </Link>
+                  <Link to="/register?role=guide" className="block bg-emerald-50 text-emerald-700 border border-emerald-200 px-6 py-2.5 rounded-full text-center font-bold text-sm" onClick={() => setIsOpen(false)}>
+                    Cadastrar como Guia
+                  </Link>
+                </div>
               )}
             </div>
           </motion.div>
@@ -1177,222 +1204,224 @@ const HomePillarsSection = () => {
   );
 };
 
+const getSafeInternalRedirect = (raw: string | null): string | null => {
+  if (!raw) return null;
+  if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) {
+    return raw;
+  }
+  return null;
+};
+
 const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) => {
+  const routerLocation = useLocation();
+  const searchParams = new URLSearchParams(routerLocation.search);
+  const queryRole = searchParams.get('role') === 'guide' ? 'guide' : 'traveler';
+  const safeRedirect = getSafeInternalRedirect(searchParams.get('redirect'));
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'traveler' | 'guide'>('traveler');
+  const [role, setRole] = useState<'traveler' | 'guide'>(queryRole);
+  const [loading, setLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [socialModalProvider, setSocialModalProvider] = useState<'google' | 'apple' | 'facebook' | null>(null);
   const navigate = useNavigate();
 
+  useEffect(() => {
+    if (queryRole === 'guide') {
+      setRole('guide');
+    }
+  }, [queryRole]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    const res = await fetch('/api/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const { auth_token, ...cleanUser } = data;
-      const userObj = cleanUser as User;
-      if (userObj.role !== role) {
-        setLoginError(`Esta conta não está registrada como ${role === 'traveler' ? 'Viajante' : 'Guia'}.`);
-        return;
+    setLoading(true);
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ email, password })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const { auth_token, ...cleanUser } = data;
+        const serverRole = String((cleanUser as { role?: string }).role || '');
+        if (serverRole === 'admin') {
+          setLoginError('Esta conta administrativa não possui acesso pelo login de usuários.');
+          return;
+        }
+        const userObj = cleanUser as User;
+        if (role === 'guide' && userObj.role === 'traveler') {
+          setLoginError('Esta conta está registrada como Viajante. Entre na aba Viajante ou crie uma conta de Guia abaixo.');
+          return;
+        }
+        onLogin(userObj, auth_token);
+        navigate(safeRedirect || (userObj.role === 'guide' ? '/my-tours' : '/'));
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setLoginError(errData.error || errData.detail || 'E-mail ou senha incorretos.');
       }
-      onLogin(userObj, auth_token);
-      navigate('/');
-    } else {
-      const errData = await res.json().catch(() => ({}));
-      setLoginError(errData.error || errData.detail || 'E-mail ou senha incorretos.');
+    } catch (err) {
+      console.error(err);
+      setLoginError('Erro de conexão ao tentar entrar.');
+    } finally {
+      setLoading(false);
     }
   };
 
   const handleSocialSuccess = (user: User, _emailNotif?: EmailNotificationInfo, authToken?: string) => {
     setSocialModalProvider(null);
     onLogin(user, authToken);
-    navigate('/');
+    navigate(safeRedirect || (user.role === 'guide' ? '/my-tours' : '/'));
   };
 
+  const registerHref = `/register?role=${role}${safeRedirect ? `&redirect=${encodeURIComponent(safeRedirect)}` : ''}`;
+
   return (
-    <div className="max-w-md mx-auto mt-20 p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden">
-      <div className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'}`} />
-      {loginError && (
-        <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-          <span>{loginError}</span>
-        </div>
-      )}
-      
-      <div className="flex p-1 bg-zinc-100 rounded-2xl mb-8">
-        <button 
-          onClick={() => setRole('traveler')}
-          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
-        >
-          <Users className="w-4 h-4" /> Viajante
-        </button>
-        <button 
-          onClick={() => setRole('guide')}
-          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
-        >
-          <Award className="w-4 h-4" /> Guia
-        </button>
-      </div>
-
-      <div className="text-center mb-8">
-        <h2 className="text-3xl font-black text-zinc-900 tracking-tight">
-          {role === 'traveler' ? 'Bem-vindo, Viajante!' : 'Área do Guia'}
-        </h2>
-        <p className="text-zinc-500 text-sm mt-2">
-          {role === 'traveler' ? 'Acesse sua conta para reservar passeios.' : 'Gerencie seus roteiros e reservas.'}
-        </p>
-      </div>
-
-      {/* Social Login Buttons */}
-      <div className="space-y-3 mb-6">
-        <button
-          type="button"
-          onClick={() => setSocialModalProvider('google')}
-          className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-        >
-          <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
-          <span>Entrar com Google</span>
-        </button>
-
-        <FacebookAuthButton
-          role={role}
-          label="Entrar com Facebook"
-          onOAuthSuccess={(u, emailNotif) => handleSocialSuccess(u, emailNotif)}
-          onFallbackModal={() => setSocialModalProvider('facebook')}
-          onError={(msg) => setLoginError(msg)}
-        />
-
-        <button
-          type="button"
-          onClick={() => setSocialModalProvider('apple')}
-          className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-        >
-          <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
-          <span>Entrar com Apple</span>
-        </button>
-      </div>
-
-      <div className="relative flex py-2 items-center mb-6">
-        <div className="flex-grow border-t border-zinc-200"></div>
-        <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou entre com e-mail</span>
-        <div className="flex-grow border-t border-zinc-200"></div>
-      </div>
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">E-mail</label>
-          <input 
-            type="email" 
-            className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-            placeholder="seu@email.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Senha</label>
-          <input 
-            type="password" 
-            className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-            placeholder="••••••••"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-        </div>
-        <button 
-          type="submit" 
-          className={`w-full py-5 rounded-2xl font-black text-lg text-white transition-all shadow-xl flex items-center justify-center gap-3 ${
-            role === 'traveler' 
-              ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
-              : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-          }`}
-        >
-          {role === 'traveler' ? <Users className="w-6 h-6" /> : <Award className="w-6 h-6" />}
-          Entrar como {role === 'traveler' ? 'Viajante' : 'Guia'}
-        </button>
-      </form>
-
-      <div className="mt-8 text-center space-y-6">
-        <p className="text-zinc-500 text-sm">
-          Não tem conta? <Link to="/register" className="text-blue-600 font-bold hover:underline">Criar conta agora</Link>
-        </p>
-        
-        {/* Quick Demo Access Buttons for instant testing */}
-        <div className="pt-4 border-t border-zinc-100 space-y-2">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-            Acesso Rápido de Teste (1 Clique)
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const demoGuide: User = {
-                  id: 1,
-                  name: 'Carlos Oliveira',
-                  email: 'carlos@guia.com',
-                  role: 'guide',
-                  verification_status: 'verified',
-                  avatar: '/uploads/avatar_mariana.jpg'
-                };
-                onLogin(demoGuide);
-                navigate('/my-tours');
-              }}
-              className="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs rounded-xl transition-all border border-emerald-200 flex items-center justify-center gap-1.5 active:scale-95"
-            >
-              <Award className="w-3.5 h-3.5" /> Entrar como Guia
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const demoTraveler: User = {
-                  id: 2,
-                  name: 'Lucas Dias',
-                  email: 'lucas@viajante.com',
-                  role: 'traveler',
-                  avatar: '/uploads/avatar_carlos.jpg'
-                };
-                onLogin(demoTraveler);
-                navigate('/tours');
-              }}
-              className="py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs rounded-xl transition-all border border-blue-200 flex items-center justify-center gap-1.5 active:scale-95"
-            >
-              <Users className="w-3.5 h-3.5" /> Entrar como Viajante
-            </button>
+    <div className="max-w-md mx-auto mt-16 px-4">
+      <div className="p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden">
+        <div className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'}`} />
+        {loginError && (
+          <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{loginError}</span>
           </div>
+        )}
+        
+        <div className="flex p-1 bg-zinc-100 rounded-2xl mb-8">
+          <button 
+            type="button"
+            onClick={() => setRole('traveler')}
+            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+          >
+            <Users className="w-4 h-4" /> Viajante
+          </button>
+          <button 
+            type="button"
+            onClick={() => setRole('guide')}
+            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+          >
+            <Award className="w-4 h-4" /> Guia
+          </button>
         </div>
 
-        {role === 'traveler' && (
-          <div className="pt-4 border-t border-zinc-100">
-            <p className="text-xs text-zinc-400 mb-3 font-bold uppercase tracking-widest">Quer trabalhar conosco?</p>
+        <div className="text-center mb-8">
+          <h2 className="text-3xl font-black text-zinc-900 tracking-tight">
+            {role === 'traveler' ? 'Bem-vindo, Viajante!' : 'Área do Guia'}
+          </h2>
+          <p className="text-zinc-500 text-sm mt-2">
+            {role === 'traveler' ? 'Acesse sua conta para reservar passeios.' : 'Gerencie seus roteiros, cadastre passeios e acompanhe reservas.'}
+          </p>
+        </div>
+
+        {/* Social Login Buttons */}
+        <div className="space-y-3 mb-6">
+          <button
+            type="button"
+            onClick={() => setSocialModalProvider('google')}
+            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+          >
+            <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
+            <span>{role === 'guide' ? 'Entrar como Guia com Google' : 'Entrar com Google'}</span>
+          </button>
+
+          <FacebookAuthButton
+            role={role}
+            label={role === 'guide' ? 'Entrar como Guia com Facebook' : 'Entrar com Facebook'}
+            onOAuthSuccess={(u, emailNotif, tok) => handleSocialSuccess(u, emailNotif, tok)}
+            onFallbackModal={() => setSocialModalProvider('facebook')}
+            onError={(msg) => setLoginError(msg)}
+          />
+
+          <button
+            type="button"
+            onClick={() => setSocialModalProvider('apple')}
+            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+          >
+            <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
+            <span>{role === 'guide' ? 'Entrar como Guia com Apple' : 'Entrar com Apple'}</span>
+          </button>
+        </div>
+
+        <div className="relative flex py-2 items-center mb-6">
+          <div className="flex-grow border-t border-zinc-200"></div>
+          <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou entre com e-mail</span>
+          <div className="flex-grow border-t border-zinc-200"></div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">E-mail</label>
+            <input 
+              type="email" 
+              className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
+              placeholder="seu@email.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Senha</label>
+            <input 
+              type="password" 
+              className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <button 
+            type="submit"
+            disabled={loading}
+            className={`w-full py-5 rounded-2xl font-black text-lg text-white transition-all shadow-xl flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer ${
+              role === 'traveler' 
+                ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
+                : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+            }`}
+          >
+            {loading ? <Loader2 className="w-6 h-6 animate-spin" /> : role === 'traveler' ? <Users className="w-6 h-6" /> : <Award className="w-6 h-6" />}
+            {loading ? 'Entrando...' : `Entrar como ${role === 'traveler' ? 'Viajante' : 'Guia'}`}
+          </button>
+        </form>
+
+        <div className="mt-8 text-center space-y-5">
+          <p className="text-zinc-500 text-sm">
+            Não tem conta?{' '}
+            <Link to={registerHref} className="text-blue-600 font-bold hover:underline">
+              {role === 'guide' ? 'Criar conta de Guia agora' : 'Criar conta agora'}
+            </Link>
+          </p>
+
+          <div className="pt-4 border-t border-zinc-100 space-y-2.5">
+            <p className="text-xs text-zinc-400 font-bold uppercase tracking-widest">
+              {role === 'guide' ? 'Novo por aqui como guia?' : 'Quer cadastrar passeios na plataforma?'}
+            </p>
             <Link 
               to="/register-guide" 
               className="flex items-center justify-center gap-2 w-full bg-white text-zinc-900 border-2 border-zinc-100 py-3.5 rounded-2xl font-bold hover:border-emerald-600 hover:text-emerald-600 transition-all group text-sm"
             >
               <Award className="w-5 h-5 text-zinc-400 group-hover:text-emerald-600" />
-              Torne-se um Guia Parceiro
+              Cadastro Completo de Guia Parceiro
             </Link>
           </div>
+        </div>
+
+        {socialModalProvider && (
+          <SocialAuthModal
+            provider={socialModalProvider}
+            role={role}
+            mode="login"
+            onClose={() => setSocialModalProvider(null)}
+            onSuccess={handleSocialSuccess}
+          />
         )}
-
       </div>
-
-      {socialModalProvider && (
-        <SocialAuthModal
-          provider={socialModalProvider}
-          role={role}
-          mode="login"
-          onClose={() => setSocialModalProvider(null)}
-          onSuccess={handleSocialSuccess}
-        />
-      )}
     </div>
   );
 };
@@ -1451,7 +1480,11 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
     try {
       const res = await fetch('/api/guide-application', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify(formData),
       });
       const data = await res.json().catch(() => ({}));
@@ -1484,12 +1517,16 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
     setConfirmErrorMsg(null);
     setConfirming(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
       if (submissionState.authToken) {
         headers['Authorization'] = `Bearer ${submissionState.authToken}`;
       }
       const res = await fetch(`/api/guide-application/${submissionState.application.id}/confirm`, {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           name: formData.name,
@@ -1731,46 +1768,55 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-between gap-3 pt-2">
-            {!isConfirmed ? (
-              <button
-                type="button"
-                disabled={confirming}
-                onClick={handleConfirmSubmission}
-                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-4 rounded-2xl font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-50 cursor-pointer"
-              >
-                {confirming ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <Mail className="w-5 h-5" />
-                )}
-                <span>{confirming ? 'Enviando Confirmação...' : 'Confirmar Dados e Enviar E-mail de Confirmação'}</span>
-              </button>
-            ) : (
-              <>
-                {submissionState.accountCreated && (
-                  <Link
-                    to="/cadastrar-passeio"
-                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all"
-                  >
-                    Cadastrar Primeiro Passeio
-                  </Link>
-                )}
+          <div className="space-y-3 pt-2">
+            {submissionState.accountCreated && (
+              <div className="flex flex-col sm:flex-row gap-3">
                 <Link
-                  to={submissionState.accountCreated ? '/my-tours' : '/login'}
-                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all"
+                  to="/cadastrar-passeio"
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all shadow-md"
                 >
-                  {submissionState.accountCreated ? 'Ir para Área do Guia' : 'Entrar na Plataforma'}
+                  Cadastrar Primeiro Passeio
                 </Link>
-              </>
+                <Link
+                  to="/my-tours"
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all shadow-md"
+                >
+                  Ir para Área do Guia
+                </Link>
+              </div>
             )}
 
-            <Link
-              to="/"
-              className="px-6 py-3.5 rounded-2xl border border-zinc-200 text-zinc-700 font-semibold hover:bg-zinc-50 text-center transition-all"
-            >
-              Voltar para o Início
-            </Link>
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-between gap-3">
+              {!isConfirmed ? (
+                <button
+                  type="button"
+                  disabled={confirming}
+                  onClick={handleConfirmSubmission}
+                  className="flex-1 bg-zinc-900 hover:bg-zinc-800 text-white px-6 py-3.5 rounded-2xl font-bold inline-flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {confirming ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Mail className="w-5 h-5" />
+                  )}
+                  <span>{confirming ? 'Enviando Confirmação...' : 'Confirmar Dados e Enviar E-mail de Confirmação'}</span>
+                </button>
+              ) : !submissionState.accountCreated ? (
+                <Link
+                  to="/login?role=guide"
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all"
+                >
+                  Entrar na Plataforma
+                </Link>
+              ) : null}
+
+              <Link
+                to="/"
+                className="px-6 py-3.5 rounded-2xl border border-zinc-200 text-zinc-700 font-semibold hover:bg-zinc-50 text-center transition-all"
+              >
+                Voltar para o Início
+              </Link>
+            </div>
           </div>
         </motion.div>
       </div>
@@ -1944,10 +1990,15 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
 };
 
 const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) => {
+  const routerLocation = useLocation();
+  const searchParams = new URLSearchParams(routerLocation.search);
+  const queryRole = searchParams.get('role') === 'guide' ? 'guide' : 'traveler';
+  const safeRedirect = getSafeInternalRedirect(searchParams.get('redirect'));
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'traveler' | 'guide'>('traveler');
+  const [role, setRole] = useState<'traveler' | 'guide'>(queryRole);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [registeredResult, setRegisteredResult] = useState<{
@@ -1957,14 +2008,28 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
   const [socialModalProvider, setSocialModalProvider] = useState<'google' | 'apple' | 'facebook' | null>(null);
   const navigate = useNavigate();
 
+  useEffect(() => {
+    if (queryRole === 'guide') {
+      setRole('guide');
+    }
+  }, [queryRole]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (password.length < 6) {
+      setErrorMsg('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ name, email, password, role })
       });
       const data = await res.json();
@@ -1993,14 +2058,14 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
     if (emailNotification) {
       setRegisteredResult({ user, emailNotification });
     } else {
-      navigate(user.role === 'guide' ? '/my-tours' : '/');
+      navigate(safeRedirect || (user.role === 'guide' ? '/my-tours' : '/'));
     }
   };
 
   if (registeredResult) {
     const notif = registeredResult.emailNotification;
     const isGuide = registeredResult.user.role === 'guide';
-    const nextRoute = isGuide ? '/my-tours' : '/tours';
+    const nextRoute = safeRedirect || (isGuide ? '/my-tours' : '/tours');
 
     return (
       <div className="max-w-lg mx-auto mt-16 px-4">
@@ -2052,169 +2117,195 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate(nextRoute)}
-              className={`flex-1 py-3.5 px-5 rounded-2xl font-bold text-white transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
-                isGuide ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'
-              }`}
-            >
-              <span>{isGuide ? 'Acessar Painel do Guia' : 'Explorar Passeios'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="py-3.5 px-5 rounded-2xl font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 transition-all cursor-pointer"
-            >
-              Início
-            </button>
+          <div className="flex flex-col gap-3 pt-2">
+            {isGuide && (
+              <button
+                type="button"
+                onClick={() => navigate('/cadastrar-passeio')}
+                className="w-full py-3.5 px-5 rounded-2xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Cadastrar Meu Primeiro Passeio</span>
+              </button>
+            )}
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                type="button"
+                onClick={() => navigate(nextRoute)}
+                className={`flex-1 py-3.5 px-5 rounded-2xl font-bold text-white transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
+                  isGuide ? 'bg-blue-600 hover:bg-blue-700' : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                <span>{isGuide ? 'Acessar Painel do Guia' : 'Explorar Passeios'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="py-3.5 px-5 rounded-2xl font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 transition-all cursor-pointer"
+              >
+                Início
+              </button>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  const loginHref = `/login?role=${role}${safeRedirect ? `&redirect=${encodeURIComponent(safeRedirect)}` : ''}`;
+
   return (
-    <div className="max-w-md mx-auto mt-20 p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden">
-      <div className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'}`} />
+    <div className="max-w-md mx-auto mt-16 px-4">
+      <div className="p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden">
+        <div className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'}`} />
 
-      <div className="flex p-1 bg-zinc-100 rounded-2xl mb-8">
-        <button 
-          type="button"
-          onClick={() => setRole('traveler')}
-          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
-        >
-          <Users className="w-4 h-4" /> Viajante
-        </button>
-        <button 
-          type="button"
-          onClick={() => setRole('guide')}
-          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
-        >
-          <Award className="w-4 h-4" /> Guia
-        </button>
-      </div>
-
-      <div className="text-center mb-8">
-        <h2 className="text-3xl font-black text-zinc-900 tracking-tight">Crie sua conta</h2>
-        <p className="text-zinc-500 text-sm mt-2">
-          {role === 'traveler' ? 'Junte-se a milhares de viajantes.' : 'Comece a oferecer seus passeios hoje.'}
-        </p>
-      </div>
-
-      {/* Social Register Buttons */}
-      <div className="space-y-3 mb-6">
-        <button
-          type="button"
-          onClick={() => setSocialModalProvider('google')}
-          className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-        >
-          <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
-          <span>Cadastrar com Google</span>
-        </button>
-
-        <FacebookAuthButton
-          role={role}
-          label="Cadastrar com Facebook"
-          onOAuthSuccess={(u, emailNotif) => handleSocialSuccess(u, emailNotif)}
-          onFallbackModal={() => setSocialModalProvider('facebook')}
-          onError={(msg) => setErrorMsg(msg)}
-        />
-
-        <button
-          type="button"
-          onClick={() => setSocialModalProvider('apple')}
-          className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-        >
-          <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
-          <span>Cadastrar com Apple</span>
-        </button>
-      </div>
-
-      <div className="relative flex py-2 items-center mb-6">
-        <div className="flex-grow border-t border-zinc-200"></div>
-        <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou cadastre-se com e-mail</span>
-        <div className="flex-grow border-t border-zinc-200"></div>
-      </div>
-
-      {errorMsg && (
-        <div className="mb-5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-medium flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
+        <div className="flex p-1 bg-zinc-100 rounded-2xl mb-8">
+          <button 
+            type="button"
+            onClick={() => setRole('traveler')}
+            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+          >
+            <Users className="w-4 h-4" /> Viajante
+          </button>
+          <button 
+            type="button"
+            onClick={() => setRole('guide')}
+            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+          >
+            <Award className="w-4 h-4" /> Guia
+          </button>
         </div>
-      )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Nome Completo</label>
-          <input 
-            type="text" 
-            className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-            placeholder="Seu nome"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
+        <div className="text-center mb-8">
+          <h2 className="text-3xl font-black text-zinc-900 tracking-tight">
+            {role === 'guide' ? 'Crie sua conta de Guia' : 'Crie sua conta'}
+          </h2>
+          <p className="text-zinc-500 text-sm mt-2">
+            {role === 'traveler' ? 'Junte-se a milhares de viajantes.' : 'Comece a oferecer seus passeios hoje.'}
+          </p>
+        </div>
+
+        {/* Social Register Buttons */}
+        <div className="space-y-3 mb-6">
+          <button
+            type="button"
+            onClick={() => setSocialModalProvider('google')}
+            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+          >
+            <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
+            <span>Cadastrar com Google</span>
+          </button>
+
+          <FacebookAuthButton
+            role={role}
+            label="Cadastrar com Facebook"
+            onOAuthSuccess={(u, emailNotif, tok) => handleSocialSuccess(u, emailNotif, tok)}
+            onFallbackModal={() => setSocialModalProvider('facebook')}
+            onError={(msg) => setErrorMsg(msg)}
           />
+
+          <button
+            type="button"
+            onClick={() => setSocialModalProvider('apple')}
+            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+          >
+            <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
+            <span>Cadastrar com Apple</span>
+          </button>
         </div>
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">E-mail</label>
-          <input 
-            type="email" 
-            className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-            placeholder="seu@email.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
+
+        <div className="relative flex py-2 items-center mb-6">
+          <div className="flex-grow border-t border-zinc-200"></div>
+          <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou cadastre-se com e-mail</span>
+          <div className="flex-grow border-t border-zinc-200"></div>
         </div>
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Senha</label>
-          <input 
-            type="password" 
-            minLength={4}
-            className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-            placeholder="••••••••"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-        </div>
-        <button 
-          type="submit" 
-          disabled={loading}
-          className={`w-full py-5 rounded-2xl font-black text-lg text-white transition-all shadow-xl flex items-center justify-center gap-3 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
-            role === 'traveler' 
-              ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
-              : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-          }`}
-        >
-          {loading ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              <span>Cadastrando e enviando e-mail...</span>
-            </>
-          ) : (
-            <span>Cadastrar como {role === 'traveler' ? 'Viajante' : 'Guia'}</span>
+
+        {errorMsg && (
+          <div className="mb-5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Nome Completo</label>
+            <input 
+              type="text" 
+              className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
+              placeholder="Seu nome"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">E-mail</label>
+            <input 
+              type="email" 
+              className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
+              placeholder="seu@email.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Senha (mínimo 6 caracteres)</label>
+            <input 
+              type="password" 
+              minLength={6}
+              className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <button 
+            type="submit" 
+            disabled={loading}
+            className={`w-full py-5 rounded-2xl font-black text-lg text-white transition-all shadow-xl flex items-center justify-center gap-3 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+              role === 'traveler' 
+                ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
+                : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+            }`}
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>Cadastrando e enviando e-mail...</span>
+              </>
+            ) : (
+              <span>Cadastrar como {role === 'traveler' ? 'Viajante' : 'Guia'}</span>
+            )}
+          </button>
+        </form>
+        <div className="mt-8 text-center space-y-3">
+          <p className="text-zinc-500 text-sm">
+            Já tem uma conta? <Link to={loginHref} className="text-blue-600 font-bold hover:underline">Entrar</Link>
+          </p>
+          {role === 'guide' && (
+            <p className="text-xs text-zinc-500">
+              Prefere preencher cidade, idiomas e chave Pix agora?{' '}
+              <Link to="/register-guide" className="text-emerald-700 font-bold hover:underline">
+                Cadastro completo de Guia Parceiro
+              </Link>
+            </p>
           )}
-        </button>
-      </form>
-      <div className="mt-8 text-center">
-        <p className="text-zinc-500 text-sm">
-          Já tem uma conta? <Link to="/login" className="text-blue-600 font-bold hover:underline">Entrar</Link>
-        </p>
-      </div>
+        </div>
 
-      {socialModalProvider && (
-        <SocialAuthModal
-          provider={socialModalProvider}
-          role={role}
-          mode="register"
-          onClose={() => setSocialModalProvider(null)}
-          onSuccess={handleSocialSuccess}
-        />
-      )}
+        {socialModalProvider && (
+          <SocialAuthModal
+            provider={socialModalProvider}
+            role={role}
+            mode="register"
+            onClose={() => setSocialModalProvider(null)}
+            onSuccess={handleSocialSuccess}
+          />
+        )}
+      </div>
     </div>
   );
 };
@@ -4150,11 +4241,13 @@ const PRESET_PHOTOS = [
 
 const TourFormModal = ({ 
   guideId, 
+  authToken,
   tourToEdit, 
   onClose, 
   onSuccess 
 }: { 
   guideId: number; 
+  authToken?: string | null;
   tourToEdit?: Tour | null; 
   onClose: () => void; 
   onSuccess: () => void; 
@@ -4208,9 +4301,17 @@ const TourFormModal = ({
           reader.readAsDataURL(file);
         });
 
+        const uploadHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authToken) {
+          uploadHeaders['Authorization'] = `Bearer ${authToken}`;
+        }
         const res = await fetch('/api/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: uploadHeaders,
           body: JSON.stringify({
             base64,
             filename: file.name,
@@ -4362,9 +4463,17 @@ const TourFormModal = ({
       const url = isEditing ? `/api/tours/${tourToEdit.id}` : '/api/tours';
       const method = isEditing ? 'PUT' : 'POST';
 
+      const submitHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        submitHeaders['Authorization'] = `Bearer ${authToken}`;
+      }
       const res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: submitHeaders,
         body: JSON.stringify({
           guide_id: guideId,
           title: formData.title.trim(),
@@ -5011,13 +5120,15 @@ const DeleteConfirmModal = ({
 
 const MyTours = ({ 
   user,
+  authToken,
   onManagePhotos,
   onUserUpdated,
   onOpenChat
 }: { 
   user: User;
+  authToken?: string | null;
   onManagePhotos?: (tour: Tour) => void;
-  onUserUpdated?: (updatedUser: User) => void;
+  onUserUpdated?: (updatedUser: User, token?: string) => void;
   onOpenChat?: (contact: any, tour: any) => void;
 }) => {
   const navigate = useNavigate();
@@ -5127,8 +5238,16 @@ const MyTours = ({
     if (!deletingTour) return;
     setDeleteLoading(true);
     try {
+      const deleteHeaders: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        deleteHeaders['Authorization'] = `Bearer ${authToken}`;
+      }
       const res = await fetch(`/api/tours/${deletingTour.id}?guide_id=${user.id}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        credentials: 'include',
+        headers: deleteHeaders,
       });
       if (res.ok) {
         setTours(prev => prev.filter(t => t.id !== deletingTour.id));
@@ -5159,9 +5278,17 @@ const MyTours = ({
         reader.readAsDataURL(file);
       });
 
+      const uploadHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        uploadHeaders['Authorization'] = `Bearer ${authToken}`;
+      }
       const res = await fetch('/api/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: uploadHeaders,
         body: JSON.stringify({
           base64,
           filename: file.name,
@@ -5171,6 +5298,9 @@ const MyTours = ({
       if (res.ok) {
         const data = await res.json();
         setProfileAvatar(data.url);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setProfileFeedback({ type: 'error', message: errData.error || 'Erro ao enviar imagem de perfil.' });
       }
     } catch (err) {
       console.error(err);
@@ -5190,9 +5320,17 @@ const MyTours = ({
     setSavingProfile(true);
     setProfileFeedback(null);
     try {
+      const profileHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        profileHeaders['Authorization'] = `Bearer ${authToken}`;
+      }
       const res = await fetch(`/api/users/${user.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: profileHeaders,
         body: JSON.stringify({
           name: profileName.trim(),
           avatar: profileAvatar.trim(),
@@ -6323,11 +6461,13 @@ const DynamicSitePage = () => {
 const TourDetailPage = ({ 
   onReserve, 
   user,
+  authToken,
   onOpenChat,
   onManagePhotos
 }: { 
   onReserve: (t: Tour) => void; 
-  user: User | null; 
+  user: User | null;
+  authToken?: string | null;
   onOpenChat?: (contact: any, tour: any) => void;
   onManagePhotos?: (tour: Tour) => void;
 }) => {
@@ -6371,6 +6511,7 @@ const TourDetailPage = ({
     <TourDetailModal
       tour={tour}
       currentUser={user}
+      authToken={authToken}
       onClose={() => (window.history.length > 1 ? navigate(-1) : navigate('/tours'))}
       onReserve={(t) => onReserve(t)}
       onTourUpdated={(updated) => {
@@ -6380,6 +6521,114 @@ const TourDetailPage = ({
       onOpenChat={onOpenChat}
       onManagePhotos={onManagePhotos}
     />
+  );
+};
+
+const GuideAreaGuard = ({
+  user,
+  authToken,
+  onUserUpdated,
+}: {
+  user: User | null;
+  authToken?: string | null;
+  onUserUpdated: (updated: User, token?: string) => void;
+}) => {
+  const [upgrading, setUpgrading] = useState(false);
+  const [guardError, setGuardError] = useState<string | null>(null);
+
+  const handleBecomeGuide = async () => {
+    setUpgrading(true);
+    setGuardError(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/auth/become-guide', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setGuardError(data.error || 'Não foi possível ativar o perfil de guia nesta conta.');
+        return;
+      }
+      const { auth_token: nextToken, ...cleanUser } = data;
+      onUserUpdated(cleanUser as User, nextToken);
+    } catch (err) {
+      console.error(err);
+      setGuardError('Erro de conexão ao ativar perfil de guia.');
+    } finally {
+      setUpgrading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-md mx-auto px-4 py-20 text-center space-y-6">
+      <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-3xl flex items-center justify-center mx-auto shadow-sm">
+        <Compass className="w-8 h-8" />
+      </div>
+      <div className="space-y-2">
+        <h3 className="text-2xl font-bold text-zinc-900">Área do Guia</h3>
+        <p className="text-zinc-500 text-sm">
+          {user
+            ? 'Sua conta atual é de viajante. Ative o perfil de guia nesta conta ou entre com uma conta de guia para cadastrar e gerenciar seus passeios.'
+            : 'Entre com sua conta de guia ou faça seu cadastro para criar e gerenciar seus passeios.'}
+        </p>
+      </div>
+      {guardError && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center justify-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{guardError}</span>
+        </div>
+      )}
+      <div className="flex flex-col gap-3">
+        {user ? (
+          <>
+            <button
+              type="button"
+              onClick={handleBecomeGuide}
+              disabled={upgrading}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3.5 px-6 rounded-2xl shadow-md transition-all text-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {upgrading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              <span>{upgrading ? 'Ativando Perfil de Guia...' : 'Ativar Perfil de Guia nesta Conta'}</span>
+            </button>
+            <Link 
+              to="/login?role=guide&redirect=%2Fmy-tours" 
+              className="w-full border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-bold py-3.5 px-6 rounded-2xl transition-all text-sm"
+            >
+              Entrar com Outra Conta de Guia
+            </Link>
+          </>
+        ) : (
+          <>
+            <Link 
+              to="/login?role=guide&redirect=%2Fmy-tours" 
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-6 rounded-2xl shadow-md transition-all text-sm"
+            >
+              Entrar como Guia
+            </Link>
+            <Link 
+              to="/register?role=guide&redirect=%2Fmy-tours" 
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 px-6 rounded-2xl shadow-md transition-all text-sm"
+            >
+              Criar Conta de Guia Rápida
+            </Link>
+            <Link 
+              to="/register-guide" 
+              className="w-full border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-bold py-3.5 px-6 rounded-2xl transition-all text-sm"
+            >
+              Torne-se um Guia Parceiro
+            </Link>
+          </>
+        )}
+      </div>
+    </div>
   );
 };
 
@@ -6402,6 +6651,7 @@ function MainApp() {
   const { currentLanguage, t } = useLanguage();
 
   useEffect(() => {
+    let active = true;
     const saved = localStorage.getItem('user');
     if (saved) {
       try {
@@ -6410,34 +6660,47 @@ function MainApp() {
           delete parsed.auth_token;
           localStorage.setItem('user', JSON.stringify(parsed));
         }
-        setUser(parsed);
-        if (parsed?.id) {
-          fetch(`/api/users/${parsed.id}`)
-            .then(async res => {
-              if (res.status === 404) {
-                setUser(null);
-                localStorage.removeItem('user');
-                return null;
-              }
-              return res.ok ? res.json() : null;
-            })
-            .then(freshUser => {
-              if (freshUser && freshUser.id) {
-                const { auth_token: _ignored, ...safeUser } = freshUser;
-                setUser(safeUser as User);
-                localStorage.setItem('user', JSON.stringify(safeUser));
-              }
-            })
-            .catch(() => {});
+        if (parsed && (parsed as { role?: string }).role !== 'admin') {
+          setUser(parsed);
+        } else {
+          localStorage.removeItem('user');
         }
       } catch {
         localStorage.removeItem('user');
       }
     }
 
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then(async (res) => {
+        if (!active) return;
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.user?.id) {
+            const { auth_token: _ignored, ...safeUser } = data.user;
+            if (safeUser.role === 'admin') {
+              setUser(null);
+              setUserAuthToken(null);
+              localStorage.removeItem('user');
+              return;
+            }
+            setUser(safeUser as User);
+            setUserAuthToken(data.auth_token || null);
+            localStorage.setItem('user', JSON.stringify(safeUser));
+          }
+        } else if (res.status === 401) {
+          setUser(null);
+          setUserAuthToken(null);
+          localStorage.removeItem('user');
+        }
+      })
+      .catch(() => {});
+
     const quotaHandler = () => setQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', quotaHandler);
-    return () => window.removeEventListener('gmp-quota-exceeded', quotaHandler);
+    return () => {
+      active = false;
+      window.removeEventListener('gmp-quota-exceeded', quotaHandler);
+    };
   }, []);
 
   const fetchUnreadChatCount = useCallback(() => {
@@ -6513,6 +6776,11 @@ function MainApp() {
   };
 
   const handleLogout = () => {
+    fetch('/api/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => {});
     setUser(null);
     setUserAuthToken(null);
     setProfileModalOpen(false);
@@ -6593,9 +6861,9 @@ function MainApp() {
               />
             } 
           />
-          <Route path="/tour/:id" element={<TourDetailPage onReserve={handleReserve} user={user} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
-          <Route path="/tours/:id" element={<TourDetailPage onReserve={handleReserve} user={user} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
-          <Route path="/passeio/:id" element={<TourDetailPage onReserve={handleReserve} user={user} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
+          <Route path="/tour/:id" element={<TourDetailPage onReserve={handleReserve} user={user} authToken={userAuthToken} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
+          <Route path="/tours/:id" element={<TourDetailPage onReserve={handleReserve} user={user} authToken={userAuthToken} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
+          <Route path="/passeio/:id" element={<TourDetailPage onReserve={handleReserve} user={user} authToken={userAuthToken} onOpenChat={handleOpenChat} onManagePhotos={(t) => setManagingPhotosTour(t)} />} />
           <Route 
             path="/guide/:id" 
             element={
@@ -6610,42 +6878,23 @@ function MainApp() {
           <Route path="/login" element={<Login onLogin={handleLogin} />} />
           <Route path="/register" element={<Register onLogin={handleLogin} />} />
           <Route path="/register-guide" element={<RegisterGuide onLogin={handleLogin} />} />
-          <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} mode="create" />} />
-          <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} mode="edit" />} />
+          <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="create" />} />
+          <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="edit" />} />
           <Route path="/my-tours" element={
             user?.role === 'guide' ? (
               <MyTours 
                 user={user} 
+                authToken={userAuthToken}
                 onManagePhotos={(t) => setManagingPhotosTour(t)}
                 onUserUpdated={handleLogin}
                 onOpenChat={handleOpenChat}
               />
             ) : (
-              <div className="max-w-md mx-auto px-4 py-20 text-center space-y-6">
-                <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-3xl flex items-center justify-center mx-auto shadow-sm">
-                  <Compass className="w-8 h-8" />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="text-2xl font-bold text-zinc-900">Área do Guia</h3>
-                  <p className="text-zinc-500 text-sm">
-                    {user ? 'Sua conta atual é de viajante. Para gerenciar e cadastrar passeios, entre com uma conta de guia.' : 'Faça login com sua conta de guia para cadastrar e gerenciar seus passeios.'}
-                  </p>
-                </div>
-                <div className="flex flex-col gap-3">
-                  <Link 
-                    to="/login" 
-                    className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-6 rounded-2xl shadow-md transition-all text-sm"
-                  >
-                    Entrar como Guia
-                  </Link>
-                  <Link 
-                    to="/register-guide" 
-                    className="w-full border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-bold py-3.5 px-6 rounded-2xl transition-all text-sm"
-                  >
-                    Torne-se um Guia Parceiro
-                  </Link>
-                </div>
-              </div>
+              <GuideAreaGuard
+                user={user}
+                authToken={userAuthToken}
+                onUserUpdated={handleLogin}
+              />
             )
           } />
           <Route path="/my-bookings" element={
@@ -6733,6 +6982,7 @@ function MainApp() {
         {managingPhotosTour && (
           <GuidePhotoManagerModal 
             tour={managingPhotosTour}
+            authToken={userAuthToken}
             onClose={() => setManagingPhotosTour(null)}
             onPhotosUpdated={() => {
               window.dispatchEvent(new CustomEvent('tours-updated'));
