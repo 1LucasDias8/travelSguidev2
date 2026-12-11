@@ -2916,6 +2916,7 @@ const TourList = ({
                   photos={getTourPhotosList(tour.image_url, tour.id, tour.location, tour.title)}
                   title={tour.title}
                   className="w-full h-full"
+                  dotsPosition="right"
                 />
                 
                 {/* Rating Badge */}
@@ -2978,12 +2979,20 @@ const TourList = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-4 border-t border-zinc-50">
-                  <div>
-                    <span className="text-xs text-zinc-400 block">A partir de</span>
-                    <span className="text-2xl font-black text-blue-600">R$ {Number(tour.price).toFixed(2)}</span>
+                <div className="pt-4 mt-auto border-t border-zinc-100 space-y-3">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                      <span className="text-xs font-medium text-zinc-400">A partir de</span>
+                      <span className="text-2xl font-black text-blue-600 tabular-nums tracking-tight">
+                        R$ {Number(tour.price).toFixed(2)}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap shrink-0">
+                      por pessoa
+                    </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     <button 
                       type="button"
                       onClick={(e) => {
@@ -3006,13 +3015,11 @@ const TourList = ({
                           });
                         }
                       }}
-                      className="px-2.5 sm:px-3 py-2.5 rounded-xl border border-blue-200 hover:bg-blue-50 text-blue-700 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                      className="flex-1 px-2.5 py-2.5 rounded-xl border border-blue-200 hover:bg-blue-50 text-blue-700 text-xs font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer whitespace-nowrap"
                       title={user && Number(user.id) === Number(tour.guide_id) ? 'Ver mensagens de viajantes' : 'Conversar diretamente com o guia'}
                     >
-                      <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                      <span className="hidden sm:inline">
-                        {user && Number(user.id) === Number(tour.guide_id) ? 'Mensagens' : 'Chat'}
-                      </span>
+                      <MessageSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>Chat</span>
                     </button>
 
                     {user?.role === 'guide' && (
@@ -3022,11 +3029,11 @@ const TourList = ({
                           e.stopPropagation();
                           onManagePhotos?.(tour);
                         }}
-                        className="px-2.5 sm:px-3 py-2.5 rounded-xl border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                        className="flex-1 px-2.5 py-2.5 rounded-xl border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer whitespace-nowrap"
                         title="Adicionar ou gerenciar fotos deste local turístico como guia"
                       >
-                        <Camera className="w-3.5 h-3.5 text-indigo-600" />
-                        <span className="hidden sm:inline">Fotos</span>
+                        <Camera className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>Fotos</span>
                       </button>
                     )}
 
@@ -3037,11 +3044,10 @@ const TourList = ({
                         if (onSelectTour) onSelectTour(tour);
                         else navigate(`/tour/${tour.id}`);
                       }}
-                      className="px-2.5 sm:px-3.5 py-2.5 rounded-xl border border-zinc-200 hover:bg-zinc-100 text-zinc-700 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                      className="flex-1 px-2.5 py-2.5 rounded-xl border border-zinc-200 hover:bg-zinc-100 text-zinc-700 text-xs font-bold transition-all flex items-center justify-center gap-1 active:scale-95 cursor-pointer whitespace-nowrap"
                       title="Ver detalhes e avaliações"
                     >
-                      <span className="hidden sm:inline">Detalhes</span>
-                      <span className="sm:hidden">Info</span>
+                      <span>Detalhes</span>
                     </button>
 
                     <button 
@@ -3050,7 +3056,7 @@ const TourList = ({
                         e.stopPropagation();
                         onReserve?.(tour);
                       }}
-                      className="bg-zinc-900 text-white px-4 sm:px-5 py-2.5 rounded-xl font-bold hover:bg-blue-600 transition-all text-xs sm:text-sm shadow-md active:scale-95 cursor-pointer"
+                      className="flex-[1.2] bg-zinc-900 text-white px-3.5 py-2.5 rounded-xl font-bold hover:bg-blue-600 transition-all text-xs sm:text-sm shadow-md active:scale-95 cursor-pointer whitespace-nowrap flex items-center justify-center"
                     >
                       Reservar
                     </button>
@@ -3232,6 +3238,7 @@ const GuideProfile = ({
                   photos={getTourPhotosList(tour.image_url, tour.id, tour.location, tour.title)}
                   title={tour.title}
                   className="w-full h-full"
+                  dotsPosition="right"
                 />
                 <div className="absolute top-4 right-4 bg-white/95 backdrop-blur-md px-3 py-1 rounded-full text-sm font-bold flex items-center gap-1 shadow-sm pointer-events-none z-10 tabular-nums">
                   <Star className={`w-4 h-4 ${tour.rating > 0 ? 'text-yellow-500 fill-yellow-500' : 'text-zinc-300'}`} /> 
@@ -3261,66 +3268,94 @@ const GuideProfile = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-4 border-t border-zinc-50">
-                  <div>
-                    <span className="text-xs text-zinc-400 block">Por pessoa</span>
-                    <span className="text-2xl font-black text-blue-600 tabular-nums">R$ {Number(tour.price).toFixed(2)}</span>
+                <div className="pt-4 mt-auto border-t border-zinc-100 space-y-3">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                      <span className="text-xs font-medium text-zinc-400">A partir de</span>
+                      <span className="text-2xl font-black text-blue-600 tabular-nums tracking-tight">
+                        R$ {Number(tour.price).toFixed(2)}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap shrink-0">
+                      por pessoa
+                    </span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {user?.id === Number(guide.id) && (
+
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    {user?.id === Number(guide.id) ? (
                       <>
                         <button 
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onManagePhotos?.(tour);
                           }}
-                          className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="flex-1 px-2.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl transition-colors text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           title="Adicionar ou gerenciar fotos do local"
                         >
-                          <Camera className="w-3.5 h-3.5 text-indigo-600" />
-                          <span className="hidden sm:inline">Fotos</span>
+                          <Camera className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>Fotos</span>
                         </button>
                         <button 
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             navigate(`/editar-passeio/${tour.id}`);
                           }}
-                          className="p-2 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 rounded-xl transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="flex-1 px-2.5 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 rounded-xl transition-colors text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           title="Editar Passeio"
                         >
-                          <Edit3 className="w-4 h-4" />
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Editar</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button 
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenChat?.({
+                              id: guide.id,
+                              name: guide.name,
+                              role: 'guide',
+                              avatar: guide.avatar,
+                              is_verified: guide.is_verified
+                            }, {
+                              id: tour.id,
+                              title: tour.title
+                            });
+                          }}
+                          className="flex-1 px-2.5 py-2.5 rounded-xl border border-blue-200 hover:bg-blue-50 text-blue-700 text-xs font-bold transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer whitespace-nowrap"
+                          title="Tirar dúvidas com o guia pelo chat"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>Chat</span>
+                        </button>
+                        <button 
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onSelectTour) {
+                              onSelectTour({ ...tour, guide_name: guide.name, is_verified: guide.is_verified, guide_pix_key: guide.pix_key });
+                            } else {
+                              navigate(`/tour/${tour.id}`);
+                            }
+                          }}
+                          className="flex-1 px-2.5 py-2.5 rounded-xl border border-zinc-200 hover:bg-zinc-100 text-zinc-700 text-xs font-bold transition-all flex items-center justify-center gap-1 active:scale-95 cursor-pointer whitespace-nowrap"
+                          title="Ver detalhes e avaliações"
+                        >
+                          <span>Detalhes</span>
                         </button>
                       </>
                     )}
-                    {user?.id !== Number(guide.id) && (
-                      <button 
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenChat?.({
-                            id: guide.id,
-                            name: guide.name,
-                            role: 'guide',
-                            avatar: guide.avatar,
-                            is_verified: guide.is_verified
-                          }, {
-                            id: tour.id,
-                            title: tour.title
-                          });
-                        }}
-                        className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
-                        title="Tirar dúvidas com o guia pelo chat"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                        <span className="hidden sm:inline">Chat</span>
-                      </button>
-                    )}
                     <button 
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         onReserve?.({ ...tour, guide_name: guide.name, guide_pix_key: guide.pix_key });
                       }}
-                      className="bg-zinc-900 text-white px-5 py-2.5 rounded-xl font-bold hover:bg-blue-600 transition-all text-xs sm:text-sm shadow-md active:scale-95 cursor-pointer"
+                      className="flex-[1.2] bg-zinc-900 text-white px-3.5 py-2.5 rounded-xl font-bold hover:bg-blue-600 transition-all text-xs sm:text-sm shadow-md active:scale-95 cursor-pointer whitespace-nowrap flex items-center justify-center"
                     >
                       Reservar
                     </button>
@@ -5432,9 +5467,11 @@ const MyTours = ({
                               {tour.location}
                               {tour.category ? ` · ${tour.category}` : ''}
                             </span>
-                            <span className="font-bold text-zinc-900 tabular-nums whitespace-nowrap">
-                              R$ {Number(tour.price).toFixed(2)}
-                            </span>
+                            <div className="flex items-center gap-1 font-bold text-zinc-800 tabular-nums shrink-0">
+                              <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                              <span>{tour.rating ? Number(tour.rating).toFixed(1) : 'Novo'}</span>
+                              <span className="text-zinc-400 font-normal">({tour.review_count || 0})</span>
+                            </div>
                           </div>
 
                           <Link
@@ -5447,15 +5484,15 @@ const MyTours = ({
                           <p className="text-zinc-500 text-xs line-clamp-2 leading-relaxed">{tour.description}</p>
 
                           <div className="text-xs text-zinc-600 pt-2 border-t border-zinc-100 space-y-1 tabular-nums">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="text-zinc-500">Datas · Horários</span>
-                              <span className="font-semibold text-zinc-800">
+                              <span className="font-semibold text-zinc-800 whitespace-nowrap">
                                 {dates.length} datas · {times.length > 0 ? `${times.length} horários` : 'Padrão'}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="text-zinc-500">Duração · Nível</span>
-                              <span className="font-semibold text-zinc-800">
+                              <span className="font-semibold text-zinc-800 whitespace-nowrap">
                                 {tour.duration || 'A definir'} · {tour.difficulty || 'Leve'}
                               </span>
                             </div>
@@ -5463,39 +5500,49 @@ const MyTours = ({
                         </div>
                       </div>
 
-                      <div className="px-5 py-3.5 bg-zinc-50/70 border-t border-zinc-100 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1 text-xs font-bold text-zinc-800 tabular-nums">
-                          <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                          <span>{tour.rating ? Number(tour.rating).toFixed(1) : 'Novo'}</span>
-                          <span className="text-zinc-400 font-normal">({tour.review_count || 0})</span>
+                      <div className="px-5 py-4 bg-zinc-50/70 border-t border-zinc-100 mt-auto space-y-3">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                            <span className="text-xs font-medium text-zinc-400">A partir de</span>
+                            <span className="text-xl font-black text-blue-600 tabular-nums tracking-tight">
+                              R$ {Number(tour.price).toFixed(2)}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap shrink-0">
+                            por pessoa
+                          </span>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                           <button 
+                            type="button"
                             onClick={() => {
                               if (onManagePhotos) onManagePhotos(tour);
                               else setManagingPhotosTour(tour);
                             }}
-                            className="px-2.5 py-1.5 bg-white border border-zinc-200 hover:border-blue-400 text-zinc-700 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="flex-1 px-2.5 py-2 bg-white border border-zinc-200 hover:border-blue-400 text-zinc-700 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                             title="Gerenciar fotos do local"
                           >
-                            <Camera className="w-3.5 h-3.5 text-blue-600" /> Fotos
+                            <Camera className="w-3.5 h-3.5 text-blue-600 shrink-0" /> Fotos
                           </button>
 
                           <button 
+                            type="button"
                             onClick={() => navigate(`/editar-passeio/${tour.id}`)}
-                            className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="flex-1 px-2.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                             title="Editar Passeio, Roteiro, Fotos e Rotas"
                           >
-                            <Edit3 className="w-3.5 h-3.5" /> Editar
+                            <Edit3 className="w-3.5 h-3.5 shrink-0" /> Editar
                           </button>
 
                           <button 
+                            type="button"
                             onClick={() => setDeletingTour(tour)}
-                            className="p-1.5 bg-white border border-zinc-200 hover:border-red-300 text-zinc-400 hover:text-red-600 rounded-lg transition-colors cursor-pointer"
+                            className="p-2 bg-white border border-zinc-200 hover:border-red-300 text-zinc-400 hover:text-red-600 rounded-xl transition-colors cursor-pointer shrink-0"
                             title="Excluir Passeio"
+                            aria-label="Excluir Passeio"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       </div>

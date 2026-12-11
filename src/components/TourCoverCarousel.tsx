@@ -8,6 +8,7 @@ interface TourCoverCarouselProps {
   showThumbnails?: boolean;
   aspectRatio?: 'card' | 'hero';
   showPhotoBadge?: boolean;
+  dotsPosition?: 'center' | 'right';
 }
 
 // Rich destination photos lookup for tourist spots in Brazil & Santa Catarina (persisted in DB + /uploads)
@@ -179,7 +180,8 @@ export function TourCoverCarousel({
   className = '',
   showThumbnails = false,
   aspectRatio = 'card',
-  showPhotoBadge = true
+  showPhotoBadge = true,
+  dotsPosition = 'center'
 }: TourCoverCarouselProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [imgErrorIndex, setImgErrorIndex] = useState<Record<number, boolean>>({});
@@ -285,7 +287,11 @@ export function TourCoverCarousel({
 
       {/* Bottom Pagination Dots (hidden in compact hero mode to keep title unobstructed) */}
       {hasMultiple && aspectRatio !== 'hero' && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 bg-black/50 backdrop-blur-md px-2.5 py-1 rounded-full border border-white/10">
+        <div
+          className={`absolute bottom-3 z-10 flex items-center gap-1.5 bg-black/50 backdrop-blur-md px-2.5 py-1 rounded-full border border-white/10 ${
+            dotsPosition === 'right' ? 'right-3' : 'left-1/2 -translate-x-1/2'
+          }`}
+        >
           {safePhotos.map((_, idx) => (
             <button
               key={idx}
