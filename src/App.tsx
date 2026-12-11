@@ -1101,7 +1101,7 @@ const Hero = () => {
             <br />
             <span className="text-blue-600">{heroHighlight}</span>.
           </motion.h1>
-          <p className="text-xl text-zinc-600 mb-10 leading-relaxed">
+          <p className="text-xl text-zinc-600 mb-10 leading-relaxed whitespace-pre-line">
             {heroSubtitle}
           </p>
 

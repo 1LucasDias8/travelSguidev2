@@ -529,12 +529,12 @@ async function initDatabase(retries = 3) {
       {
         slug: "home",
         title: "Visite lugares com guias locais",
-        subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a de explorar novos destinos com quem realmente conhece cada canto.",
+        subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a\nde explorar novos destinos com quem realmente conhece\ncada canto.",
         hero_image_url: "/uploads/hero_home_travel.jpg",
         content_json: JSON.stringify({
           hero_title_1: "Visite lugares com",
           hero_title_highlight: "guias locais",
-          hero_subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a de explorar novos destinos com quem realmente conhece cada canto.",
+          hero_subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a\nde explorar novos destinos com quem realmente conhece\ncada canto.",
           hero_explore_btn: "Explorar Passeios",
           hero_guide_btn: "Seja um Guia",
           pillars: [
@@ -681,7 +681,7 @@ async function initDatabase(retries = 3) {
       SET image_url = REPLACE(image_url, 'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop', '/uploads/salvador_pelourinho.jpg')
       WHERE image_url LIKE '%photo-1599408162165-01a2944579bb%';
     `);
-    const homePageRes = await client.query("SELECT title, content_json FROM site_pages WHERE slug = 'home' LIMIT 1");
+    const homePageRes = await client.query("SELECT title, subtitle, content_json FROM site_pages WHERE slug = 'home' LIMIT 1");
     if (homePageRes.rows.length > 0) {
       const homeRow = homePageRes.rows[0];
       let parsedHome = {};
@@ -690,14 +690,18 @@ async function initDatabase(retries = 3) {
       } catch {
         parsedHome = {};
       }
-      if (String(homeRow.title || "").includes("Descubra o mundo") || String(homeRow.title || "").includes("guias locas") || String(parsedHome.hero_title_1 || "").includes("Descubra o mundo") || String(parsedHome.hero_title_highlight || "").includes("guias locas")) {
+      const targetHomeSubtitle = "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a\nde explorar novos destinos com quem realmente conhece\ncada canto.";
+      const needsTitleMigration = String(homeRow.title || "").includes("Descubra o mundo") || String(homeRow.title || "").includes("guias locas") || String(parsedHome.hero_title_1 || "").includes("Descubra o mundo") || String(parsedHome.hero_title_highlight || "").includes("guias locas");
+      const needsSubtitleMigration = String(homeRow.subtitle || "") !== targetHomeSubtitle || String(parsedHome.hero_subtitle || "") !== targetHomeSubtitle;
+      if (needsTitleMigration || needsSubtitleMigration) {
         parsedHome.hero_title_1 = "Visite lugares com";
         parsedHome.hero_title_highlight = "guias locais";
+        parsedHome.hero_subtitle = targetHomeSubtitle;
         await client.query(
           `UPDATE site_pages
-           SET title = $1, content_json = $2, updated_at = CURRENT_TIMESTAMP
+           SET title = $1, subtitle = $2, content_json = $3, updated_at = CURRENT_TIMESTAMP
            WHERE slug = 'home'`,
-          ["Visite lugares com guias locais", JSON.stringify(parsedHome)]
+          ["Visite lugares com guias locais", targetHomeSubtitle, JSON.stringify(parsedHome)]
         );
       }
     }

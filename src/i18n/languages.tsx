@@ -203,7 +203,8 @@ const TRANSLATIONS: Record<string, Partial<Translations>> = {
     hello_user: 'Olá',
     hero_title_1: 'Visite lugares com',
     hero_title_highlight: 'guias locais',
-    hero_subtitle: 'Conectamos viajantes a guias apaixonados em diversos destinos. Pagamentos seguros e experiências autênticas.',
+    hero_subtitle:
+      'Experiências autênticas, roteiros personalizados e a segurança\nde explorar novos destinos com quem realmente conhece\ncada canto.',
     hero_explore_btn: 'Explorar Passeios',
     hero_guide_btn: 'Torne-se um Guia',
     verified_guides_title: 'Guias Verificados',
