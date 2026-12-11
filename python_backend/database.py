@@ -267,7 +267,7 @@ def init_database(retries: int = 3) -> None:
                 )
 
                 # 4. Garantir Admin padrão
-                admin_email = "admin@travelsguide.com"
+                admin_email = "admin@travelsguide.com.br"
                 cur.execute("SELECT id FROM users WHERE email = %s", (admin_email,))
                 if cur.fetchone() is None:
                     cur.execute(

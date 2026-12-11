@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 
 -- Admin User (Senha: admin123)
 INSERT INTO users (name, email, password, role, pix_key) 
-VALUES ('Admin', 'admin@travelsguide.com', 'admin123', 'admin', '10907241956');
+VALUES ('Admin', 'admin@travelsguide.com.br', 'admin123', 'admin', '10907241956');
 
 -- Sample Guide (Senha: guia123)
 INSERT INTO users (name, email, password, role, pix_key, is_verified, verification_status) 

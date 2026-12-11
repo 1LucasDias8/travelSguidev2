@@ -757,7 +757,12 @@ def _is_allowed_app_origin(origin: str) -> bool:
     try:
         parsed = urllib.parse.urlparse(origin)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme == "https" and host.endswith(".run.app"):
+        if parsed.scheme == "https" and (
+            host == "travelsguide.com.br"
+            or host.endswith(".travelsguide.com.br")
+            or host.endswith(".run.app")
+            or host.endswith(".vercel.app")
+        ):
             return True
         if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
             return True
@@ -995,7 +1000,7 @@ def send_welcome_email(user_id: Optional[int], name: str, email: str, role: str)
     safe_email_html = html.escape(clean_email)
     is_guide = role == "guide"
     role_label = "Guia Credenciado" if is_guide else ("Administrador" if role == "admin" else "Viajante")
-    app_url = (os.getenv("APP_URL") or "https://travelsguide.com").rstrip("/")
+    app_url = (os.getenv("APP_URL") or "https://travelsguide.com.br").rstrip("/")
     safe_app_url = html.escape(app_url)
     target_path = "/my-tours" if is_guide else ("/admin" if role == "admin" else "/tours")
     cta_text = "Acessar Painel do Guia" if is_guide else ("Acessar Painel Admin" if role == "admin" else "Explorar Passeios")

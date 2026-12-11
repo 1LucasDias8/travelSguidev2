@@ -464,7 +464,7 @@ async function initDatabase(retries = 3) {
         ]
       );
     }
-    const adminEmail = "admin@travelsguide.com";
+    const adminEmail = "admin@travelsguide.com.br";
     const existingAdmin = await client.query("SELECT * FROM users WHERE email = $1", [adminEmail]);
     if (existingAdmin.rows.length === 0) {
       await client.query(
@@ -528,11 +528,11 @@ async function initDatabase(retries = 3) {
     const defaultPages = [
       {
         slug: "home",
-        title: "Descubra o mundo com guias locais",
+        title: "Visite lugares com guias locais",
         subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a de explorar novos destinos com quem realmente conhece cada canto.",
         hero_image_url: "/uploads/hero_home_travel.jpg",
         content_json: JSON.stringify({
-          hero_title_1: "Descubra o mundo com",
+          hero_title_1: "Visite lugares com",
           hero_title_highlight: "guias locais",
           hero_subtitle: "Experi\xEAncias aut\xEAnticas, roteiros personalizados e a seguran\xE7a de explorar novos destinos com quem realmente conhece cada canto.",
           hero_explore_btn: "Explorar Passeios",
@@ -681,6 +681,26 @@ async function initDatabase(retries = 3) {
       SET image_url = REPLACE(image_url, 'https://images.unsplash.com/photo-1599408162165-01a2944579bb?q=80&w=1200&auto=format&fit=crop', '/uploads/salvador_pelourinho.jpg')
       WHERE image_url LIKE '%photo-1599408162165-01a2944579bb%';
     `);
+    const homePageRes = await client.query("SELECT title, content_json FROM site_pages WHERE slug = 'home' LIMIT 1");
+    if (homePageRes.rows.length > 0) {
+      const homeRow = homePageRes.rows[0];
+      let parsedHome = {};
+      try {
+        parsedHome = homeRow.content_json ? JSON.parse(homeRow.content_json) : {};
+      } catch {
+        parsedHome = {};
+      }
+      if (String(homeRow.title || "").includes("Descubra o mundo") || String(homeRow.title || "").includes("guias locas") || String(parsedHome.hero_title_1 || "").includes("Descubra o mundo") || String(parsedHome.hero_title_highlight || "").includes("guias locas")) {
+        parsedHome.hero_title_1 = "Visite lugares com";
+        parsedHome.hero_title_highlight = "guias locais";
+        await client.query(
+          `UPDATE site_pages
+           SET title = $1, content_json = $2, updated_at = CURRENT_TIMESTAMP
+           WHERE slug = 'home'`,
+          ["Visite lugares com guias locais", JSON.stringify(parsedHome)]
+        );
+      }
+    }
     await client.query(`
       SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 1), true);
       SELECT setval(pg_get_serial_sequence('tours', 'id'), COALESCE((SELECT MAX(id) FROM tours), 1), true);
@@ -1081,7 +1101,7 @@ async function createApp(options) {
     try {
       const parsed = new URL(origin);
       const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol === "https:" && (host.endsWith(".run.app") || host.endsWith(".vercel.app"))) {
+      if (parsed.protocol === "https:" && (host === "travelsguide.com.br" || host.endsWith(".travelsguide.com.br") || host.endsWith(".run.app") || host.endsWith(".vercel.app"))) {
         return true;
       }
       if ((parsed.protocol === "http:" || parsed.protocol === "https:") && (host === "localhost" || host === "127.0.0.1")) {
@@ -1304,10 +1324,10 @@ async function createApp(options) {
     const safeEmailHtml = escapeHtml(cleanEmail);
     const isGuide = role === "guide";
     const roleLabel = isGuide ? "Guia Credenciado" : role === "admin" ? "Administrador" : "Viajante";
-    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
-    const targetPath = isGuide ? "/my-tours" : role === "admin" ? "/admin" : "/tours";
-    const ctaText = isGuide ? "Acessar Painel do Guia" : role === "admin" ? "Acessar Painel Admin" : "Explorar Passeios";
+    const targetPath = isGuide ? "/my-tours" : "/tours";
+    const ctaText = isGuide ? "Acessar Painel do Guia" : "Explorar Passeios";
     const subject = `Bem-vindo(a) \xE0 travelSguide, ${cleanName}!`;
     const textBody = [
       `Ol\xE1, ${cleanName}!`,
@@ -1453,7 +1473,7 @@ async function createApp(options) {
         message: "Reserva n\xE3o encontrada para envio de e-mail."
       };
     }
-    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
     const tourTitle = sanitizeHeader(String(booking.tour_title || "Passeio Tur\xEDstico"));
     const tourLocation = sanitizeHeader(String(booking.tour_location || "Santa Catarina"));
@@ -1613,7 +1633,7 @@ async function createApp(options) {
     };
   };
   const sendGuideApplicationEmail = async (application, stage) => {
-    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
     const appId = Number(application.id) || 0;
     const appName = sanitizeHeader(String(application.name || "Guia Candidato"));

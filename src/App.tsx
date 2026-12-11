@@ -1097,7 +1097,9 @@ const Hero = () => {
             animate={{ opacity: 1, y: 0 }}
             className="text-6xl font-extrabold text-zinc-900 leading-tight mb-6"
           >
-            {heroTitle1} <span className="text-blue-600">{heroHighlight}</span>.
+            {heroTitle1}
+            <br />
+            <span className="text-blue-600">{heroHighlight}</span>.
           </motion.h1>
           <p className="text-xl text-zinc-600 mb-10 leading-relaxed">
             {heroSubtitle}
@@ -3537,7 +3539,7 @@ const VoucherModal = ({ booking, onClose }: { booking: any, onClose: () => void 
         <div className="p-6 space-y-5 text-center">
           <div className="bg-zinc-50 p-4 rounded-2xl border border-zinc-100 space-y-3">
             <div className="bg-white p-3 rounded-xl shadow-xs inline-block mx-auto border border-zinc-100">
-              <QRCodeSVG value={`https://travelsguide.com/voucher/${booking.id}?code=${voucherCode}`} size={130} />
+              <QRCodeSVG value={`https://travelsguide.com.br/voucher/${booking.id}?code=${voucherCode}`} size={130} />
             </div>
             <div>
               <p className="text-[11px] text-zinc-400 font-bold uppercase tracking-widest">Código do Voucher</p>
