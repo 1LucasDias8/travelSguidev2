@@ -987,7 +987,7 @@ const Navbar = ({
                 </span>
                 {(unreadChatCount ?? 0) > 0 && (
                   <span className="bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
-                    {unreadChatCount} nova{unreadChatCount > 1 ? 's' : ''}
+                    {unreadChatCount ?? 0} nova{(unreadChatCount ?? 0) > 1 ? 's' : ''}
                   </span>
                 )}
               </button>
@@ -7069,6 +7069,7 @@ const AdminPanel = ({
           <AdminMessagesManager
             adminToken={adminToken}
             currentUserId={user.id}
+            tours={tours}
             onShowBanner={showBanner}
             onDataMutated={loadAllAdminData}
           />

@@ -23,8 +23,8 @@ export interface AdminSessionUser {
   email: string;
   role: 'traveler' | 'guide' | 'admin';
   avatar?: string;
-  verification_status?: string;
-  provider?: string;
+  verification_status?: 'none' | 'pending' | 'verified' | 'rejected';
+  provider?: 'google' | 'apple' | 'facebook' | 'local';
 }
 
 interface AdminLoginPageProps {

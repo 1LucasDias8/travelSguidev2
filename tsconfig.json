@@ -23,5 +23,16 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "noEmit": true
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "build",
+    ".vercel",
+    ".agents",
+    "python_backend",
+    "wordpress",
+    "uploads",
+    "api/_server.mjs"
+  ]
 }
