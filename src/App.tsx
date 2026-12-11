@@ -1892,6 +1892,7 @@ const CheckoutModal = ({ tour, user, onClose }: { tour: Tour, user: User | null,
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [receiptInfo, setReceiptInfo] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState(false);
+  const [emailNotice, setEmailNotice] = useState<{ sent: boolean; message: string } | null>(null);
   const [validationStep, setValidationStep] = useState<string | null>(null);
   const navigate = useNavigate();
 
@@ -1956,6 +1957,13 @@ const CheckoutModal = ({ tour, user, onClose }: { tour: Tour, user: User | null,
       });
       
       if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.email_notification?.message) {
+          setEmailNotice({
+            sent: Boolean(data.email_notification.sent),
+            message: String(data.email_notification.message),
+          });
+        }
         setBookingSuccess(true);
       } else {
         const error = await res.json();
@@ -2026,6 +2034,11 @@ const CheckoutModal = ({ tour, user, onClose }: { tour: Tour, user: User | null,
               <span className="text-zinc-400">Status:</span>
               <strong className="text-amber-600">Aguardando Validação Pix</strong>
             </div>
+            {emailNotice && (
+              <div className="pt-2 mt-2 border-t border-zinc-200/80 text-[11px] text-zinc-600">
+                {emailNotice.message}
+              </div>
+            )}
           </div>
 
           <div className="space-y-3 pt-2">
@@ -3256,7 +3269,9 @@ const PendingPixModal = ({ booking, onClose, onPaymentUpdated }: { booking: any,
         body: JSON.stringify({ receipt_info: receipt })
       });
       if (res.ok) {
-        alert('Informações de pagamento atualizadas com sucesso! O status será atualizado após validação.');
+        const data = await res.json().catch(() => ({}));
+        const emailMsg = data?.email_notification?.message ? `\n${data.email_notification.message}` : '';
+        alert(`Informações de pagamento atualizadas com sucesso! O status será atualizado após validação.${emailMsg}`);
         onPaymentUpdated();
         onClose();
       }
@@ -5700,9 +5715,14 @@ const AdminPanel = ({
   const handleAuthorizeBooking = async (bookingId: number) => {
     try {
       const res = await fetch(`/api/admin/authorize/${bookingId}`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'authorized', payment_status: 'paid' } : b));
-        showBanner('success', 'Pagamento aprovado e reserva confirmada no Neon.');
+        loadAllAdminData();
+        const emailNote = data?.email_notification?.message ? ` ${data.email_notification.message}` : '';
+        showBanner('success', `Pagamento aprovado e reserva confirmada no Neon.${emailNote}`);
+      } else {
+        showBanner('error', data?.error || 'Erro ao aprovar pagamento.');
       }
     } catch (e) {
       console.error(e);
@@ -5753,7 +5773,8 @@ const AdminPanel = ({
       }
       setBookingModal(null);
       loadAllAdminData();
-      showBanner('success', isEdit ? 'Reserva atualizada com sucesso.' : 'Nova reserva cadastrada com sucesso.');
+      const emailNote = data?.email_notification?.message ? ` ${data.email_notification.message}` : '';
+      showBanner('success', `${isEdit ? 'Reserva atualizada com sucesso.' : 'Nova reserva cadastrada com sucesso.'}${emailNote}`);
     } catch {
       showBanner('error', 'Erro de conexão ao salvar reserva.');
     } finally {
@@ -7098,9 +7119,9 @@ const AdminPanel = ({
           <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden">
             <div className="px-6 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h3 className="text-base font-bold text-zinc-900">Envios de E-mail Pós-Cadastro</h3>
+                <h3 className="text-base font-bold text-zinc-900">Histórico de E-mails da Plataforma</h3>
                 <p className="text-xs text-zinc-500">
-                  Acompanhe os e-mails de boas-vindas disparados automaticamente após o cadastro, reenvie ou limpe logs.
+                  Acompanhe confirmações de compra, notificações Pix e e-mails de boas-vindas disparados pelo sistema.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
@@ -7133,7 +7154,7 @@ const AdminPanel = ({
                   <thead>
                     <tr className="bg-zinc-50 border-b border-zinc-200 text-xs uppercase tracking-wider text-zinc-500">
                       <th className="px-5 py-3.5 font-semibold">Destinatário</th>
-                      <th className="px-5 py-3.5 font-semibold">Perfil</th>
+                      <th className="px-5 py-3.5 font-semibold">Tipo / Perfil</th>
                       <th className="px-5 py-3.5 font-semibold">Assunto</th>
                       <th className="px-5 py-3.5 font-semibold">Status</th>
                       <th className="px-5 py-3.5 font-semibold">Data</th>
@@ -7147,8 +7168,21 @@ const AdminPanel = ({
                           <div className="font-semibold text-zinc-900">{log.recipient_name || 'Usuário'}</div>
                           <div className="text-xs text-zinc-500">{log.recipient_email}</div>
                         </td>
-                        <td className="px-5 py-4 text-xs font-semibold uppercase tracking-wider text-zinc-600">
-                          {log.user_role === 'guide' ? 'Guia' : log.user_role === 'admin' ? 'Admin' : 'Viajante'}
+                        <td className="px-5 py-4">
+                          <div className="text-xs font-semibold text-zinc-800">
+                            {log.email_type === 'purchase_confirmed'
+                              ? 'Compra Confirmada'
+                              : log.email_type === 'purchase_received'
+                                ? 'Compra Recebida (Pix)'
+                                : log.email_type === 'smtp_test'
+                                  ? 'Teste SMTP'
+                                  : log.email_type === 'admin_manual'
+                                    ? 'Manual'
+                                    : 'Boas-vindas'}
+                          </div>
+                          <div className="text-[11px] uppercase tracking-wider text-zinc-400 mt-0.5">
+                            {log.user_role === 'guide' ? 'Guia' : log.user_role === 'admin' ? 'Admin' : 'Viajante'}
+                          </div>
                         </td>
                         <td className="px-5 py-4">
                           <div className="text-zinc-800 font-medium">{log.subject}</div>

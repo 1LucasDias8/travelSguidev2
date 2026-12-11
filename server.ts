@@ -402,8 +402,12 @@ async function initDatabase(retries = 3) {
         status TEXT NOT NULL DEFAULT 'pending',
         provider_message_id TEXT,
         error_message TEXT,
+        text_body TEXT,
+        html_body TEXT,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE email_logs ADD COLUMN IF NOT EXISTS text_body TEXT;
+      ALTER TABLE email_logs ADD COLUMN IF NOT EXISTS html_body TEXT;
 
       CREATE TABLE IF NOT EXISTS smtp_settings (
         id INTEGER PRIMARY KEY DEFAULT 1,
@@ -483,6 +487,22 @@ async function initDatabase(retries = 3) {
          AND smtp_user = 'contato.softdesk@gmail.com'
          AND COALESCE(smtp_pass, '') = ''`
     );
+
+    const existingAdminRecipients = await client.query(
+      `SELECT 1 FROM email_recipients WHERE recipient_type = 'admin' LIMIT 1`
+    );
+    if (existingAdminRecipients.rows.length === 0) {
+      await client.query(
+        `INSERT INTO email_recipients (name, email, recipient_type, notes, is_active)
+         VALUES ($1, $2, 'admin', $3, 1)
+         ON CONFLICT (email) DO NOTHING`,
+        [
+          "Lucas Dias (Confirmações de Compra)",
+          "lucasdias20032002@gmail.com",
+          "Recebe notificações automáticas mediante confirmação de compra",
+        ]
+      );
+    }
 
     // 4. Garantir usuário Admin
     const adminEmail = "admin@travelsguide.com";
@@ -1415,10 +1435,10 @@ async function createApp() {
     let logId: number | null = null;
     try {
       const logRes = await pool.query(
-        `INSERT INTO email_logs (user_id, recipient_email, recipient_name, email_type, subject, status, provider_message_id, error_message)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO email_logs (user_id, recipient_email, recipient_name, email_type, subject, status, provider_message_id, error_message, text_body, html_body)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING id`,
-        [userId, cleanEmail, cleanName, emailType, cleanSubject, status, messageId, errorMsg]
+        [userId, cleanEmail, cleanName, emailType, cleanSubject, status, messageId, errorMsg, textBody, htmlBody]
       );
       logId = logRes.rows[0]?.id ?? null;
     } catch (logErr) {
@@ -1526,6 +1546,291 @@ async function createApp() {
         : result.status === "failed"
           ? `Cadastro confirmado, mas o envio do e-mail falhou: ${result.error_message || "verifique usuário e Senha de App SMTP."}`
           : `Cadastro confirmado! E-mail de boas-vindas registrado para ${cleanEmail}.`,
+    };
+  };
+
+  const fetchJoinedBookingById = async (bookingId: number) => {
+    const res = await pool.query(
+      `SELECT 
+        bookings.*, 
+        tours.title as tour_title, 
+        tours.location as tour_location,
+        tours.image_url as tour_image_url,
+        tours.price as tour_unit_price,
+        traveler.name as traveler_name, 
+        traveler.email as traveler_email,
+        guide.name as guide_name,
+        guide.email as guide_email,
+        guide.id as guide_id,
+        guide.pix_key as guide_pix_key,
+        guide.avatar as guide_avatar
+      FROM bookings
+      JOIN tours ON bookings.tour_id = tours.id
+      JOIN users as traveler ON bookings.traveler_id = traveler.id
+      JOIN users as guide ON tours.guide_id = guide.id
+      WHERE bookings.id = $1`,
+      [bookingId]
+    );
+    if (res.rows.length === 0) return null;
+    const b = res.rows[0];
+    return {
+      ...b,
+      amount: parseFloat(b.amount),
+      fee_amount: parseFloat(b.fee_amount),
+    };
+  };
+
+  const getPurchaseNotificationTargets = async (): Promise<Array<{ name: string; email: string; recipientId?: number }>> => {
+    const targets = new Map<string, { name: string; email: string; recipientId?: number }>();
+    const envRaw = (process.env.PURCHASE_NOTIFICATION_EMAIL || "").trim();
+    if (envRaw) {
+      for (const candidate of envRaw.split(",")) {
+        const clean = sanitizeHeader(candidate).toLowerCase();
+        if (isValidEmail(clean) && !targets.has(clean)) {
+          targets.set(clean, { name: "Administrador travelSguide", email: clean });
+        }
+      }
+    }
+
+    try {
+      const recRes = await pool.query(
+        `SELECT id, name, email FROM email_recipients WHERE is_active = 1 AND recipient_type = 'admin' ORDER BY id ASC`
+      );
+      for (const row of recRes.rows) {
+        const clean = sanitizeHeader(String(row.email || "")).toLowerCase();
+        if (isValidEmail(clean) && !targets.has(clean)) {
+          targets.set(clean, {
+            name: sanitizeHeader(String(row.name || "Administrador")),
+            email: clean,
+            recipientId: Number(row.id),
+          });
+        }
+      }
+    } catch {
+      // Ignore if optional recipients lookup fails
+    }
+
+    if (targets.size === 0) {
+      const cfg = await getEffectiveSmtpConfig();
+      const smtpOwner = sanitizeHeader(cfg.user || "").toLowerCase();
+      if (isValidEmail(smtpOwner)) {
+        targets.set(smtpOwner, { name: "Lucas Dias", email: smtpOwner });
+      } else {
+        targets.set("lucasdias20032002@gmail.com", {
+          name: "Lucas Dias",
+          email: "lucasdias20032002@gmail.com",
+        });
+      }
+    }
+
+    return Array.from(targets.values());
+  };
+
+  const formatBrlCurrency = (val: number) =>
+    new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number.isFinite(val) ? val : 0);
+
+  const formatTourDatePtBr = (rawDate: string | null | undefined) => {
+    const clean = String(rawDate || "").trim();
+    if (!clean) return "A combinar";
+    const parsed = new Date(`${clean}T00:00:00`);
+    return isNaN(parsed.getTime()) ? clean : parsed.toLocaleDateString("pt-BR");
+  };
+
+  const sendPurchaseConfirmationEmails = async (
+    bookingId: number,
+    stage: "received" | "confirmed"
+  ) => {
+    const booking = await fetchJoinedBookingById(bookingId);
+    if (!booking) {
+      return {
+        sent: false,
+        status: "failed",
+        log_id: null,
+        recipient_email: "",
+        error_message: "Reserva não encontrada para envio de e-mail.",
+        message: "Reserva não encontrada para envio de e-mail.",
+      };
+    }
+
+    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com").replace(/\/+$/, "");
+    const safeAppUrl = escapeHtml(appUrl);
+    const tourTitle = sanitizeHeader(String(booking.tour_title || "Passeio Turístico"));
+    const tourLocation = sanitizeHeader(String(booking.tour_location || "Santa Catarina"));
+    const travelerName = sanitizeHeader(String(booking.traveler_name || "Viajante"));
+    const travelerEmail = sanitizeHeader(String(booking.traveler_email || "")).toLowerCase();
+    const guideName = sanitizeHeader(String(booking.guide_name || "Guia Parceiro"));
+    const guidePix = sanitizeHeader(String(booking.guide_pix_key || "Não informada"));
+    const receiptInfo = sanitizeHeader(String(booking.receipt_info || "Pix informado"));
+    const formattedDate = formatTourDatePtBr(booking.tour_date);
+    const tourTime = sanitizeHeader(String(booking.tour_time || "A combinar"));
+    const dependentsCount = Math.max(0, Number(booking.dependents || 0));
+    const totalParticipants = 1 + dependentsCount;
+    const totalFormatted = formatBrlCurrency(Number(booking.amount || 0));
+    const feeFormatted = formatBrlCurrency(Number(booking.fee_amount || 0));
+    const isConfirmedStage = stage === "confirmed";
+    const statusLabel = isConfirmedStage ? "Compra Confirmada / Pagamento Aprovado" : "Compra Recebida / Pagamento Pix Informado";
+    const emailType = isConfirmedStage ? "purchase_confirmed" : "purchase_received";
+
+    const safeTourTitle = escapeHtml(tourTitle);
+    const safeTourLocation = escapeHtml(tourLocation);
+    const safeTravelerName = escapeHtml(travelerName);
+    const safeTravelerEmail = escapeHtml(travelerEmail || "-");
+    const safeGuideName = escapeHtml(guideName);
+    const safeGuidePix = escapeHtml(guidePix);
+    const safeReceipt = escapeHtml(receiptInfo);
+    const safeDate = escapeHtml(formattedDate);
+    const safeTime = escapeHtml(tourTime);
+    const safeTotal = escapeHtml(totalFormatted);
+    const safeFee = escapeHtml(feeFormatted);
+    const safeStatusLabel = escapeHtml(statusLabel);
+
+    const ownerSubject = isConfirmedStage
+      ? `Compra Confirmada #${booking.id} · ${tourTitle} (${totalFormatted})`
+      : `Nova Compra Recebida (Pix) #${booking.id} · ${tourTitle} (${totalFormatted})`;
+
+    const ownerTargets = await getPurchaseNotificationTargets();
+    const ownerResults: Array<Awaited<ReturnType<typeof dispatchTrackedEmail>>> = [];
+
+    for (const target of ownerTargets) {
+      const safeRecipientName = escapeHtml(target.name);
+      const ownerText = [
+        `Olá, ${target.name}!`,
+        "",
+        isConfirmedStage
+          ? `Uma compra foi confirmada na plataforma travelSguide (Reserva #${booking.id}).`
+          : `Um viajante registrou o pagamento Pix de uma compra na plataforma travelSguide (Reserva #${booking.id}).`,
+        "",
+        `Status: ${statusLabel}`,
+        `Passeio: ${tourTitle} (${tourLocation})`,
+        `Data e Horário: ${formattedDate} às ${tourTime}`,
+        `Participantes: ${totalParticipants} pessoa(s) (${dependentsCount} acompanhante(s))`,
+        `Valor Total: ${totalFormatted}`,
+        `Taxa da Plataforma: ${feeFormatted}`,
+        `Comprovante / Pix informado: ${receiptInfo}`,
+        `Viajante: ${travelerName} (${travelerEmail || "sem e-mail"})`,
+        `Guia: ${guideName} (Pix: ${guidePix})`,
+        "",
+        `Gerenciar no Painel Admin: ${appUrl}/admin`,
+      ].join("\n");
+
+      const ownerHtml = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+          <div style="background: ${isConfirmedStage ? "#059669" : "#2563eb"}; padding: 26px 30px; color: #ffffff;">
+            <p style="margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.9;">travelSguide · Notificação de Compra</p>
+            <h1 style="margin: 0; font-size: 21px; font-weight: 700;">${isConfirmedStage ? "Compra Confirmada" : "Nova Compra Recebida (Pix)"} · #${booking.id}</h1>
+          </div>
+          <div style="padding: 26px 30px; color: #18181b; line-height: 1.6; font-size: 14px;">
+            <p style="margin-top: 0;">Olá, <strong>${safeRecipientName}</strong>!</p>
+            <p>${isConfirmedStage ? "O pagamento da reserva abaixo foi aprovado e a compra está confirmada na plataforma." : "Uma nova compra com confirmação de Pix foi registrada na plataforma e está disponível para validação no painel."}</p>
+            <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 18px 0;">
+              <p style="margin: 0 0 6px;"><strong>Status:</strong> ${safeStatusLabel}</p>
+              <p style="margin: 0 0 6px;"><strong>Passeio:</strong> ${safeTourTitle} (${safeTourLocation})</p>
+              <p style="margin: 0 0 6px;"><strong>Data e Horário:</strong> ${safeDate} às ${safeTime}</p>
+              <p style="margin: 0 0 6px;"><strong>Participantes:</strong> ${totalParticipants} pessoa(s) (${dependentsCount} acompanhante(s))</p>
+              <p style="margin: 0 0 6px;"><strong>Valor Total:</strong> ${safeTotal} <span style="color: #52525b;">(Taxa plataforma: ${safeFee})</span></p>
+              <p style="margin: 0 0 6px;"><strong>Comprovante / Referência Pix:</strong> ${safeReceipt}</p>
+              <p style="margin: 0 0 6px;"><strong>Viajante:</strong> ${safeTravelerName} (${safeTravelerEmail})</p>
+              <p style="margin: 0;"><strong>Guia Responsável:</strong> ${safeGuideName} · Pix: ${safeGuidePix}</p>
+            </div>
+            <div style="margin: 24px 0 8px;">
+              <a href="${safeAppUrl}/admin" style="display: inline-block; background: #0f172a; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 14px;">
+                Acessar Painel Administrativo
+              </a>
+            </div>
+            <hr style="border: 0; border-top: 1px solid #e4e4e7; margin: 22px 0;">
+            <p style="margin: 0; font-size: 12px; color: #71717a;">
+              Aviso automático enviado pela travelSguide mediante confirmação da compra.
+            </p>
+          </div>
+        </div>
+      `;
+
+      const dispatched = await dispatchTrackedEmail({
+        userId: Number(booking.traveler_id) || null,
+        recipientEmail: target.email,
+        recipientName: target.name,
+        emailType,
+        subject: ownerSubject,
+        textBody: ownerText,
+        htmlBody: ownerHtml,
+      });
+      ownerResults.push(dispatched);
+
+      if (dispatched.sent && target.recipientId) {
+        await pool
+          .query("UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1", [target.recipientId])
+          .catch(() => undefined);
+      }
+    }
+
+    const ownerEmailSet = new Set(ownerTargets.map((t) => t.email));
+    let travelerResult: Awaited<ReturnType<typeof dispatchTrackedEmail>> | null = null;
+    if (isValidEmail(travelerEmail) && !ownerEmailSet.has(travelerEmail)) {
+      const travelerSubject = isConfirmedStage
+        ? `Reserva Confirmada #${booking.id} · ${tourTitle}`
+        : `Pedido Recebido #${booking.id} · ${tourTitle}`;
+      const travelerText = [
+        `Olá, ${travelerName}!`,
+        "",
+        isConfirmedStage
+          ? `Sua compra para o passeio "${tourTitle}" foi confirmada com sucesso!`
+          : `Recebemos o registro da sua compra e pagamento Pix para o passeio "${tourTitle}".`,
+        "",
+        `Código da Reserva: #${booking.id}`,
+        `Data e Horário: ${formattedDate} às ${tourTime}`,
+        `Local: ${tourLocation}`,
+        `Guia: ${guideName}`,
+        `Valor: ${totalFormatted}`,
+        "",
+        `Acompanhe sua reserva e voucher em: ${appUrl}/my-bookings`,
+      ].join("\n");
+      const travelerHtml = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
+          <div style="background: ${isConfirmedStage ? "#059669" : "#2563eb"}; padding: 26px 30px; color: #ffffff;">
+            <p style="margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.9;">travelSguide</p>
+            <h1 style="margin: 0; font-size: 21px; font-weight: 700;">${isConfirmedStage ? "Sua compra foi confirmada!" : "Recebemos sua solicitação de reserva"}</h1>
+          </div>
+          <div style="padding: 26px 30px; color: #18181b; line-height: 1.6; font-size: 14px;">
+            <p style="margin-top: 0;">Olá, <strong>${safeTravelerName}</strong>!</p>
+            <p>${isConfirmedStage ? "Seu pagamento foi confirmado e o voucher do seu passeio já está disponível na plataforma." : "Registramos o pagamento Pix informado e nossa equipe está validando sua reserva."}</p>
+            <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 18px 0;">
+              <p style="margin: 0 0 6px;"><strong>Reserva:</strong> #${booking.id}</p>
+              <p style="margin: 0 0 6px;"><strong>Passeio:</strong> ${safeTourTitle} (${safeTourLocation})</p>
+              <p style="margin: 0 0 6px;"><strong>Data e Horário:</strong> ${safeDate} às ${safeTime}</p>
+              <p style="margin: 0 0 6px;"><strong>Guia:</strong> ${safeGuideName}</p>
+              <p style="margin: 0;"><strong>Valor Total:</strong> ${safeTotal}</p>
+            </div>
+            <div style="margin: 24px 0 8px;">
+              <a href="${safeAppUrl}/my-bookings" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 14px;">
+                Ver Minhas Reservas
+              </a>
+            </div>
+          </div>
+        </div>
+      `;
+
+      travelerResult = await dispatchTrackedEmail({
+        userId: Number(booking.traveler_id) || null,
+        recipientEmail: travelerEmail,
+        recipientName: travelerName,
+        emailType,
+        subject: travelerSubject,
+        textBody: travelerText,
+        htmlBody: travelerHtml,
+      });
+    }
+
+    const primaryOwner = ownerResults[0] || travelerResult;
+    const anySent = ownerResults.some((r) => r.sent) || Boolean(travelerResult?.sent);
+    return {
+      sent: anySent,
+      status: anySent ? "sent" : primaryOwner?.status || "pending_smtp",
+      log_id: primaryOwner?.log_id ?? null,
+      recipient_email: ownerTargets.map((t) => t.email).join(", "),
+      error_message: primaryOwner?.error_message ?? null,
+      message: anySent
+        ? `E-mail de confirmação enviado para ${ownerTargets.map((t) => t.email).join(", ")}.`
+        : primaryOwner?.error_message || `Notificação registrada para ${ownerTargets.map((t) => t.email).join(", ")}.`,
     };
   };
 
@@ -2206,11 +2511,16 @@ async function createApp() {
         [tour_id, traveler_id, Number(amount), feeAmount, numDependents, tour_date, tour_time, receipt_info || "Pix informado"]
       );
 
-      const bookingId = result.rows[0].id;
+      const bookingId = Number(result.rows[0].id);
+      const email_notification = await sendPurchaseConfirmationEmails(bookingId, "received").catch((mailErr) => {
+        console.error("Erro ao disparar notificação de compra recebida:", mailErr);
+        return null;
+      });
 
       res.json({
         id: bookingId,
         feePercent: feePercent * 100,
+        email_notification,
       });
     } catch (error) {
       console.error("Erro ao criar reserva:", error);
@@ -2220,13 +2530,30 @@ async function createApp() {
 
   app.post("/api/bookings/:id/confirm-payment", async (req, res) => {
     try {
-      const { id } = req.params;
-      const { receipt_info } = req.body;
-      await pool.query(
-        "UPDATE bookings SET receipt_info = $1, payment_status = 'pending_verification' WHERE id = $2",
-        [receipt_info || "Pix informado pelo viajante", id]
+      const bookingId = Number(req.params.id);
+      if (!Number.isInteger(bookingId) || bookingId <= 0) {
+        return res.status(400).json({ error: "Identificador de reserva inválido." });
+      }
+      const { receipt_info } = req.body || {};
+      const cleanReceipt =
+        typeof receipt_info === "string" && receipt_info.trim()
+          ? receipt_info.trim().slice(0, 500)
+          : "Pix informado pelo viajante";
+
+      const updated = await pool.query(
+        "UPDATE bookings SET receipt_info = $1, payment_status = 'pending_verification' WHERE id = $2 RETURNING id",
+        [cleanReceipt, bookingId]
       );
-      res.json({ success: true });
+      if (updated.rows.length === 0) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+
+      const email_notification = await sendPurchaseConfirmationEmails(bookingId, "received").catch((mailErr) => {
+        console.error("Erro ao disparar notificação de confirmação Pix:", mailErr);
+        return null;
+      });
+
+      res.json({ success: true, email_notification });
     } catch (error) {
       console.error("Erro ao confirmar pagamento:", error);
       res.status(500).json({ error: "Erro interno ao confirmar pagamento" });
@@ -2275,35 +2602,6 @@ async function createApp() {
       res.status(500).json({ error: "Erro ao buscar reservas" });
     }
   });
-
-  const fetchJoinedBookingById = async (bookingId: number) => {
-    const res = await pool.query(
-      `SELECT 
-        bookings.*, 
-        tours.title as tour_title, 
-        tours.location as tour_location,
-        tours.image_url as tour_image_url,
-        traveler.name as traveler_name, 
-        traveler.email as traveler_email,
-        guide.name as guide_name,
-        guide.id as guide_id,
-        guide.pix_key as guide_pix_key,
-        guide.avatar as guide_avatar
-      FROM bookings
-      JOIN tours ON bookings.tour_id = tours.id
-      JOIN users as traveler ON bookings.traveler_id = traveler.id
-      JOIN users as guide ON tours.guide_id = guide.id
-      WHERE bookings.id = $1`,
-      [bookingId]
-    );
-    if (res.rows.length === 0) return null;
-    const b = res.rows[0];
-    return {
-      ...b,
-      amount: parseFloat(b.amount),
-      fee_amount: parseFloat(b.fee_amount),
-    };
-  };
 
   app.get("/api/admin/bookings", requireAdmin, async (req, res) => {
     try {
@@ -2383,8 +2681,16 @@ async function createApp() {
         ]
       );
 
-      const booking = await fetchJoinedBookingById(ins.rows[0].id);
-      res.status(201).json({ success: true, booking });
+      const newBookingId = Number(ins.rows[0].id);
+      const booking = await fetchJoinedBookingById(newBookingId);
+      let email_notification = null;
+      if (safeStatus === "authorized" || safePayStatus === "paid") {
+        email_notification = await sendPurchaseConfirmationEmails(newBookingId, "confirmed").catch((mailErr) => {
+          console.error("Erro ao enviar confirmação de compra criada pelo admin:", mailErr);
+          return null;
+        });
+      }
+      res.status(201).json({ success: true, booking, email_notification });
     } catch (error) {
       console.error("Erro ao criar reserva no admin:", error);
       res.status(500).json({ error: "Erro ao cadastrar reserva" });
@@ -2435,8 +2741,20 @@ async function createApp() {
         [nextTourId, nextTravelerId, nextStatus, nextPayStatus, nextAmount, nextFee, nextDeps, nextDate, nextTime, nextReceipt, bookingId]
       );
 
+      const becameConfirmed =
+        (nextStatus === "authorized" || nextPayStatus === "paid") &&
+        cur.status !== "authorized" &&
+        cur.payment_status !== "paid";
+      let email_notification = null;
+      if (becameConfirmed) {
+        email_notification = await sendPurchaseConfirmationEmails(bookingId, "confirmed").catch((mailErr) => {
+          console.error("Erro ao enviar confirmação de compra atualizada pelo admin:", mailErr);
+          return null;
+        });
+      }
+
       const booking = await fetchJoinedBookingById(bookingId);
-      res.json({ success: true, booking });
+      res.json({ success: true, booking, email_notification });
     } catch (error) {
       console.error("Erro ao atualizar reserva no admin:", error);
       res.status(500).json({ error: "Erro ao atualizar reserva" });
@@ -2462,12 +2780,22 @@ async function createApp() {
 
   app.post("/api/admin/authorize/:id", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
-      await pool.query(
-        "UPDATE bookings SET status = 'authorized', payment_status = 'paid', payment_confirmed_at = CURRENT_TIMESTAMP WHERE id = $1",
-        [id]
+      const bookingId = Number(req.params.id);
+      if (!Number.isInteger(bookingId) || bookingId <= 0) {
+        return res.status(400).json({ error: "Identificador de reserva inválido." });
+      }
+      const updated = await pool.query(
+        "UPDATE bookings SET status = 'authorized', payment_status = 'paid', payment_confirmed_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id",
+        [bookingId]
       );
-      res.json({ success: true });
+      if (updated.rows.length === 0) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      const email_notification = await sendPurchaseConfirmationEmails(bookingId, "confirmed").catch((mailErr) => {
+        console.error("Erro ao enviar e-mail de confirmação da compra:", mailErr);
+        return null;
+      });
+      res.json({ success: true, email_notification });
     } catch (error) {
       console.error("Erro ao autorizar reserva:", error);
       res.status(500).json({ error: "Erro ao autorizar reserva" });
@@ -3112,12 +3440,25 @@ async function createApp() {
         return res.status(404).json({ error: "Registro de e-mail não encontrado" });
       }
       const entry = logRes.rows[0];
-      const email_notification = await sendWelcomeEmail({
-        userId: entry.user_id,
-        name: entry.recipient_name || "Usuário",
-        email: entry.recipient_email,
-        role: entry.user_role,
-      });
+      let email_notification;
+      if (entry.html_body || entry.text_body) {
+        email_notification = await dispatchTrackedEmail({
+          userId: entry.user_id,
+          recipientEmail: entry.recipient_email,
+          recipientName: entry.recipient_name || "Usuário",
+          emailType: entry.email_type || "welcome",
+          subject: entry.subject || "Notificação travelSguide",
+          textBody: entry.text_body || entry.subject || "",
+          htmlBody: entry.html_body || `<p>${escapeHtml(String(entry.text_body || entry.subject || ""))}</p>`,
+        });
+      } else {
+        email_notification = await sendWelcomeEmail({
+          userId: entry.user_id,
+          name: entry.recipient_name || "Usuário",
+          email: entry.recipient_email,
+          role: entry.user_role,
+        });
+      }
       res.json({ success: true, email_notification });
     } catch (error) {
       console.error("Erro ao reenviar e-mail:", error);
