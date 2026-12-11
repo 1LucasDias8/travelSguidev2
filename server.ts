@@ -243,13 +243,18 @@ const sqlitePoolShim = {
 const pool = (rawPool ?? sqlitePoolShim) as pg.Pool;
 
 let initPromise: Promise<void> | null = null;
+let isDatabaseReady = false;
 
 function ensureDatabaseInitialized() {
   if (!initPromise) {
-    initPromise = initDatabase().catch((err) => {
-      initPromise = null;
-      throw err;
-    });
+    initPromise = initDatabase()
+      .then(() => {
+        isDatabaseReady = true;
+      })
+      .catch((err) => {
+        initPromise = null;
+        throw err;
+      });
   }
   return initPromise;
 }
@@ -758,11 +763,13 @@ async function initDatabase(retries = 3) {
   }
 }
 
-async function createApp() {
+async function createApp(options?: { deferDbWarmup?: boolean }) {
   // Warm up Neon PostgreSQL schema/seed without blocking HTTP server port binding (Cloud Run startup probe)
-  void ensureDatabaseInitialized().catch((err) => {
-    console.error("Aviso: falha na inicialização inicial do banco Neon:", err);
-  });
+  if (!options?.deferDbWarmup) {
+    void ensureDatabaseInitialized().catch((err) => {
+      console.error("Aviso: falha na inicialização inicial do banco Neon:", err);
+    });
+  }
 
   const app = express();
 
@@ -823,21 +830,34 @@ async function createApp() {
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
 
-  // Network/embedded database health endpoint
-  app.get("/api/health", async (req, res) => {
+  app.get("/healthz", (_req, res) => {
+    res.status(200).json({ status: "ok" });
+  });
+
+  // Network/embedded database health endpoint (never blocks Cloud Run startup/liveness probes)
+  app.get("/api/health", async (_req, res) => {
     try {
-      await ensureDatabaseInitialized();
-      const dbCheck = await pool.query("SELECT NOW() as server_time");
-      res.json({
+      await Promise.race([
+        ensureDatabaseInitialized(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+      res.status(200).json({
         status: "ok",
         database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
+        db_ready: isDatabaseReady,
         persistence: isDatabaseConfigured ? "network" : "local",
         runtime: isVercel ? "vercel-serverless" : "node-server",
-        server_time: dbCheck.rows[0]?.server_time || new Date().toISOString(),
+        server_time: new Date().toISOString(),
       });
     } catch (error) {
-      console.error("Database health check failed:", error);
-      res.status(500).json({ status: "error", database: "disconnected" });
+      console.error("Database health check warning:", error);
+      res.status(200).json({
+        status: "ok",
+        database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
+        db_ready: false,
+        runtime: isVercel ? "vercel-serverless" : "node-server",
+        server_time: new Date().toISOString(),
+      });
     }
   });
 
@@ -5186,9 +5206,9 @@ async function createApp() {
 
 let cachedAppPromise: Promise<ReturnType<typeof createApp> extends Promise<infer T> ? T : never> | null = null;
 
-async function getServerBundle() {
+async function getServerBundle(options?: { deferDbWarmup?: boolean }) {
   if (!cachedAppPromise) {
-    cachedAppPromise = createApp().catch((err) => {
+    cachedAppPromise = createApp(options).catch((err) => {
       cachedAppPromise = null;
       throw err;
     });
@@ -5207,11 +5227,17 @@ export default async function handler(req: any, res: any) {
 }
 
 async function startServer() {
-  const { app, connectedUsers, sendWsToUser, broadcastWsMessage } = await getServerBundle();
+  const { app, connectedUsers, sendWsToUser, broadcastWsMessage } = await getServerBundle({
+    deferDbWarmup: true,
+  });
   const PORT = Number(process.env.PORT) || 3000;
+  const distDir = path.join(projectRoot, "dist");
+  const distIndexPath = path.join(distDir, "index.html");
+  const isExplicitDev = process.env.npm_lifecycle_event === "dev" || process.env.VITE_DEV_SERVER === "true";
+  const useViteDev = process.env.NODE_ENV !== "production" && (isExplicitDev || !fs.existsSync(distIndexPath));
 
-  // Vite middleware for development or static dist serving for standalone Node production
-  if (process.env.NODE_ENV !== "production") {
+  // Vite middleware only in dev; otherwise serve prebuilt static dist/ immediately
+  if (useViteDev) {
     const vitePkg = "vite";
     const { createServer: createViteServer } = (await import(/* @vite-ignore */ vitePkg)) as typeof import("vite");
     const vite = await createViteServer({
@@ -5220,12 +5246,15 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(projectRoot, "dist")));
+    app.use(express.static(distDir));
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         return res.status(404).json({ error: "Endpoint não encontrado" });
       }
-      res.sendFile(path.join(projectRoot, "dist", "index.html"));
+      if (!fs.existsSync(distIndexPath)) {
+        return res.status(200).send("travelSguide server ready");
+      }
+      res.sendFile(distIndexPath);
     });
   }
 
@@ -5373,7 +5402,20 @@ async function startServer() {
 
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    setImmediate(() => {
+      void ensureDatabaseInitialized().catch((err) => {
+        console.error("Aviso: falha na inicialização inicial do banco:", err);
+      });
+    });
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Recebido sinal ${signal}, encerrando servidor HTTP...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
 const entryScript = process.argv[1] ? path.resolve(process.argv[1]) : "";

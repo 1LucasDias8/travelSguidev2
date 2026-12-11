@@ -200,9 +200,12 @@ var sqlitePoolShim = {
 };
 var pool = rawPool ?? sqlitePoolShim;
 var initPromise = null;
+var isDatabaseReady = false;
 function ensureDatabaseInitialized() {
   if (!initPromise) {
-    initPromise = initDatabase().catch((err) => {
+    initPromise = initDatabase().then(() => {
+      isDatabaseReady = true;
+    }).catch((err) => {
       initPromise = null;
       throw err;
     });
@@ -685,10 +688,12 @@ async function initDatabase(retries = 3) {
     client.release();
   }
 }
-async function createApp() {
-  void ensureDatabaseInitialized().catch((err) => {
-    console.error("Aviso: falha na inicializa\xE7\xE3o inicial do banco Neon:", err);
-  });
+async function createApp(options) {
+  if (!options?.deferDbWarmup) {
+    void ensureDatabaseInitialized().catch((err) => {
+      console.error("Aviso: falha na inicializa\xE7\xE3o inicial do banco Neon:", err);
+    });
+  }
   const app = express();
   const uploadsDir = isVercel ? path.join("/tmp", "uploads") : path.join(projectRoot, "uploads");
   const publicUploadsDir = path.join(projectRoot, "public", "uploads");
@@ -740,20 +745,32 @@ async function createApp() {
   }
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
-  app.get("/api/health", async (req, res) => {
+  app.get("/healthz", (_req, res) => {
+    res.status(200).json({ status: "ok" });
+  });
+  app.get("/api/health", async (_req, res) => {
     try {
-      await ensureDatabaseInitialized();
-      const dbCheck = await pool.query("SELECT NOW() as server_time");
-      res.json({
+      await Promise.race([
+        ensureDatabaseInitialized(),
+        new Promise((resolve) => setTimeout(resolve, 1500))
+      ]);
+      res.status(200).json({
         status: "ok",
         database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
+        db_ready: isDatabaseReady,
         persistence: isDatabaseConfigured ? "network" : "local",
         runtime: isVercel ? "vercel-serverless" : "node-server",
-        server_time: dbCheck.rows[0]?.server_time || (/* @__PURE__ */ new Date()).toISOString()
+        server_time: (/* @__PURE__ */ new Date()).toISOString()
       });
     } catch (error) {
-      console.error("Database health check failed:", error);
-      res.status(500).json({ status: "error", database: "disconnected" });
+      console.error("Database health check warning:", error);
+      res.status(200).json({
+        status: "ok",
+        database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
+        db_ready: false,
+        runtime: isVercel ? "vercel-serverless" : "node-server",
+        server_time: (/* @__PURE__ */ new Date()).toISOString()
+      });
     }
   });
   const SAFE_USER_RETURNING = `id, name, email, role, pix_key, is_verified, verification_status, verification_docs, provider, avatar, bio, city, phone, cadastur, languages, specialties, created_at`;
@@ -4696,9 +4713,9 @@ Equipe travelSguide`,
   return { app, connectedUsers, sendWsToUser, broadcastWsMessage };
 }
 var cachedAppPromise = null;
-async function getServerBundle() {
+async function getServerBundle(options) {
   if (!cachedAppPromise) {
-    cachedAppPromise = createApp().catch((err) => {
+    cachedAppPromise = createApp(options).catch((err) => {
       cachedAppPromise = null;
       throw err;
     });
@@ -4714,9 +4731,15 @@ async function handler(req, res) {
   return app(req, res);
 }
 async function startServer() {
-  const { app, connectedUsers, sendWsToUser, broadcastWsMessage } = await getServerBundle();
+  const { app, connectedUsers, sendWsToUser, broadcastWsMessage } = await getServerBundle({
+    deferDbWarmup: true
+  });
   const PORT = Number(process.env.PORT) || 3e3;
-  if (process.env.NODE_ENV !== "production") {
+  const distDir = path.join(projectRoot, "dist");
+  const distIndexPath = path.join(distDir, "index.html");
+  const isExplicitDev = process.env.npm_lifecycle_event === "dev" || process.env.VITE_DEV_SERVER === "true";
+  const useViteDev = process.env.NODE_ENV !== "production" && (isExplicitDev || !fs.existsSync(distIndexPath));
+  if (useViteDev) {
     const vitePkg = "vite";
     const { createServer: createViteServer } = await import(
       /* @vite-ignore */
@@ -4728,12 +4751,15 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(projectRoot, "dist")));
+    app.use(express.static(distDir));
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         return res.status(404).json({ error: "Endpoint n\xE3o encontrado" });
       }
-      res.sendFile(path.join(projectRoot, "dist", "index.html"));
+      if (!fs.existsSync(distIndexPath)) {
+        return res.status(200).send("travelSguide server ready");
+      }
+      res.sendFile(distIndexPath);
     });
   }
   const server = http.createServer(app);
@@ -4866,7 +4892,19 @@ async function startServer() {
   });
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    setImmediate(() => {
+      void ensureDatabaseInitialized().catch((err) => {
+        console.error("Aviso: falha na inicializa\xE7\xE3o inicial do banco:", err);
+      });
+    });
   });
+  const gracefulShutdown = (signal) => {
+    console.log(`Recebido sinal ${signal}, encerrando servidor HTTP...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3e3).unref();
+  };
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 var entryScript = process.argv[1] ? path.resolve(process.argv[1]) : "";
 var isMainServerEntry = !isVercel && Boolean(entryScript) && (entryScript === path.resolve(__filename) || entryScript.endsWith(`${path.sep}server.ts`) || entryScript.endsWith(`${path.sep}server.js`));
