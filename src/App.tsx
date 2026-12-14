@@ -65,6 +65,7 @@ import { TourRegisterPage } from './components/TourRegisterPage';
 import { FacebookAuthButton, FacebookIcon } from './components/FacebookAuthButton';
 import { UserProfileModal } from './components/UserProfileModal';
 import { GoogleWorkspaceHub } from './components/GoogleWorkspaceHub';
+import { GuideVerificationScreen } from './components/GuideVerificationScreen';
 
 // --- Types ---
 interface User {
@@ -799,9 +800,9 @@ const Navbar = ({
                       </Link>
                     ) : (
                       <Link
-                        to="/my-tours"
+                        to="/verificacao-guias"
                         className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1 rounded-full text-xs font-semibold transition-colors flex items-center gap-1 whitespace-nowrap"
-                        title="Cadastro de passeios liberado após aprovação do administrador"
+                        title="Verificar status da sua aprovação de guia"
                       >
                         <Clock className="w-3.5 h-3.5 text-amber-600" /> Aguardando Aprovação
                       </Link>
@@ -820,18 +821,22 @@ const Navbar = ({
                 )}
                 {user.role === 'admin' && (
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-900 text-white text-xs font-bold whitespace-nowrap">
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Administrador
-                    </span>
+                    <Link
+                      to="/verificacao-guias"
+                      className="bg-zinc-900 hover:bg-zinc-800 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      title="Verificar e aprovar cadastros de guias"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Aprovar Guias
+                    </Link>
                     <Link
                       to="/cadastrar-passeio"
-                      className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-all shadow-xs flex items-center gap-1 active:scale-95 whitespace-nowrap"
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" /> Cadastrar Passeio
                     </Link>
                     <Link
                       to="/register?role=admin"
-                      className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-200 px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap"
+                      className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-200 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
                       title="Cadastrar nova conta administrativa"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-zinc-700" /> Novo Admin
@@ -1043,11 +1048,11 @@ const Navbar = ({
                         </Link>
                       ) : (
                         <Link
-                          to="/my-tours"
+                          to="/verificacao-guias"
                           className="flex items-center justify-center gap-2 bg-amber-50 border border-amber-200 text-amber-800 font-semibold py-2.5 px-4 rounded-xl text-xs"
                           onClick={() => setIsOpen(false)}
                         >
-                          <Clock className="w-4 h-4 text-amber-600" /> Aguardando Aprovação do Guia
+                          <Clock className="w-4 h-4 text-amber-600" /> Verificar Status de Aprovação
                         </Link>
                       )}
                     </div>
@@ -1064,9 +1069,13 @@ const Navbar = ({
                   )}
                   {user.role === 'admin' && (
                     <div className="space-y-2">
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-900 text-white text-xs font-bold">
-                        <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Modo Administrador
-                      </div>
+                      <Link
+                        to="/verificacao-guias"
+                        className="flex items-center justify-center gap-2 bg-zinc-900 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-xs"
+                        onClick={() => setIsOpen(false)}
+                      >
+                        <ShieldCheck className="w-4 h-4 text-amber-400" /> Verificar e Aprovar Guias
+                      </Link>
                       <Link
                         to="/cadastrar-passeio"
                         className="flex items-center justify-center gap-2 bg-blue-600 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-xs"
@@ -7479,6 +7488,12 @@ const GuideApprovalPage = ({
             </button>
           )}
           <Link
+            to="/verificacao-guias"
+            className="px-6 py-4 rounded-2xl border border-zinc-200 text-zinc-800 hover:bg-zinc-50 font-semibold text-sm text-center transition-all"
+          >
+            Central de Verificação
+          </Link>
+          <Link
             to="/"
             className="px-6 py-4 rounded-2xl border border-zinc-200 text-zinc-700 hover:bg-zinc-50 font-semibold text-sm text-center transition-all"
           >
@@ -7729,6 +7744,8 @@ function MainApp() {
           <Route path="/register" element={<Register onLogin={handleLogin} currentUser={user} authToken={userAuthToken} />} />
           <Route path="/register-guide" element={<RegisterGuide onLogin={handleLogin} />} />
           <Route path="/aprovar-guia" element={<GuideApprovalPage currentUser={user} onUserApproved={(u) => handleLogin(u)} />} />
+          <Route path="/verificacao-guias" element={<GuideVerificationScreen currentUser={user} authToken={userAuthToken} onUserUpdated={handleLogin} />} />
+          <Route path="/aprovacao-guias" element={<Navigate to="/verificacao-guias" replace />} />
           <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="create" />} />
           <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="edit" />} />
           <Route path="/my-tours" element={
@@ -7898,6 +7915,7 @@ function MainApp() {
                 <li><Link to="/privacy" className="hover:text-blue-500 transition-colors">Privacidade</Link></li>
                 <li><Link to="/login?role=admin" className="hover:text-blue-500 transition-colors">Entrar como Administrador</Link></li>
                 <li><Link to="/register?role=admin" className="hover:text-blue-500 transition-colors">Cadastrar Administrador</Link></li>
+                <li><Link to="/verificacao-guias" className="hover:text-blue-500 transition-colors">Verificação de Guias</Link></li>
               </ul>
             </div>
           </div>

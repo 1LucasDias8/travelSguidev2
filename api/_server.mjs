@@ -4043,7 +4043,18 @@ async function createApp(options) {
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Candidatura n\xE3o encontrada" });
       }
-      res.json({ success: true, application: result.rows[0] });
+      const application = result.rows[0];
+      const cleanEmail = String(application.email || "").trim().toLowerCase();
+      if (isValidEmail(cleanEmail)) {
+        await pool.query(
+          `UPDATE users
+             SET is_verified = 0,
+                 verification_status = 'rejected'
+             WHERE LOWER(email) = $1 AND role != 'admin'`,
+          [cleanEmail]
+        ).catch(() => void 0);
+      }
+      res.json({ success: true, application });
     } catch (error) {
       console.error("Erro ao recusar candidatura de guia:", error);
       res.status(500).json({ error: "Erro ao recusar candidatura" });
@@ -4987,12 +4998,44 @@ Equipe travelSguide`,
   });
   app.post("/api/admin/verify/approve", requireAdmin, async (req, res) => {
     try {
-      const { user_id } = req.body;
-      await pool.query(
-        "UPDATE users SET is_verified = 1, verification_status = 'verified' WHERE id = $1",
-        [user_id]
+      const userId = Number(req.body?.user_id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "Identificador de guia inv\xE1lido." });
+      }
+      const updated = await pool.query(
+        `UPDATE users
+         SET is_verified = 1, verification_status = 'verified'
+         WHERE id = $1 AND role != 'admin'
+         RETURNING id, name, email, role, is_verified, verification_status, city, phone, pix_key, languages, specialties, bio`,
+        [userId]
       );
-      res.json({ success: true });
+      if (updated.rows.length === 0) {
+        return res.status(404).json({ error: "Guia n\xE3o encontrado." });
+      }
+      const guide = updated.rows[0];
+      const cleanEmail = String(guide.email || "").trim().toLowerCase();
+      if (isValidEmail(cleanEmail)) {
+        await pool.query(
+          "UPDATE guide_applications SET status = 'approved' WHERE LOWER(email) = $1 AND status != 'approved'",
+          [cleanEmail]
+        ).catch(() => void 0);
+      }
+      const email_notification = await sendGuideApplicationEmail(
+        {
+          id: guide.id,
+          name: guide.name,
+          email: guide.email,
+          city: guide.city || "N\xE3o informada",
+          phone: guide.phone || "",
+          pix_key: guide.pix_key || "",
+          languages: guide.languages || "",
+          specialties: guide.specialties || "",
+          experience: guide.bio || ""
+        },
+        "approved",
+        { appBaseUrl: resolveEmailBaseUrl(req) }
+      ).catch(() => null);
+      res.json({ success: true, user: guide, email_notification });
     } catch (error) {
       console.error("Erro ao aprovar verifica\xE7\xE3o:", error);
       res.status(500).json({ error: "Erro ao aprovar verifica\xE7\xE3o" });
@@ -5000,12 +5043,29 @@ Equipe travelSguide`,
   });
   app.post("/api/admin/verify/reject", requireAdmin, async (req, res) => {
     try {
-      const { user_id } = req.body;
-      await pool.query(
-        "UPDATE users SET is_verified = 0, verification_status = 'rejected' WHERE id = $1",
-        [user_id]
+      const userId = Number(req.body?.user_id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "Identificador de guia inv\xE1lido." });
+      }
+      const updated = await pool.query(
+        `UPDATE users
+         SET is_verified = 0, verification_status = 'rejected'
+         WHERE id = $1 AND role != 'admin'
+         RETURNING id, name, email, role, is_verified, verification_status`,
+        [userId]
       );
-      res.json({ success: true });
+      if (updated.rows.length === 0) {
+        return res.status(404).json({ error: "Guia n\xE3o encontrado." });
+      }
+      const guide = updated.rows[0];
+      const cleanEmail = String(guide.email || "").trim().toLowerCase();
+      if (isValidEmail(cleanEmail)) {
+        await pool.query(
+          "UPDATE guide_applications SET status = 'rejected' WHERE LOWER(email) = $1",
+          [cleanEmail]
+        ).catch(() => void 0);
+      }
+      res.json({ success: true, user: guide });
     } catch (error) {
       console.error("Erro ao rejeitar verifica\xE7\xE3o:", error);
       res.status(500).json({ error: "Erro ao rejeitar verifica\xE7\xE3o" });
