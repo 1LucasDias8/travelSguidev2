@@ -17,7 +17,7 @@ export interface ProfileEditableUser {
   id: number;
   name: string;
   email: string;
-  role: 'traveler' | 'guide';
+  role: 'traveler' | 'guide' | 'admin';
   is_verified?: number;
   verification_status?: 'none' | 'pending' | 'verified' | 'rejected';
   provider?: 'google' | 'apple' | 'facebook' | 'local';
@@ -39,9 +39,10 @@ interface UserProfileModalProps {
   onUserUpdated: (updated: ProfileEditableUser) => void;
 }
 
-const ROLE_LABELS: Record<'traveler' | 'guide', string> = {
+const ROLE_LABELS: Record<'traveler' | 'guide' | 'admin', string> = {
   traveler: 'Viajante',
   guide: 'Guia Parceiro',
+  admin: 'Administrador',
 };
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({

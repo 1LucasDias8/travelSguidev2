@@ -187,8 +187,8 @@ export function TourDetailModal({
 
   const isGuideUser = Boolean(
     currentUser &&
-    Number(currentUser.id) === Number(tour.guide_id) &&
-    currentUser.role === 'guide'
+      (currentUser.role === 'admin' ||
+        (currentUser.role === 'guide' && Number(currentUser.id) === Number(tour.guide_id)))
   );
 
   const [currentTour, setCurrentTour] = useState<TourItem>(tour);

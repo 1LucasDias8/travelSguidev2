@@ -801,8 +801,8 @@ export function TourRegisterPage({ user, authToken, onUserUpdated, mode = 'creat
     }
   };
 
-  // Access guard for non-guides
-  if (!user || user.role !== 'guide') {
+  // Access guard for non-guides / non-admins
+  if (!user || (user.role !== 'guide' && user.role !== 'admin')) {
     const redirectTarget = isEditing && id ? `/editar-passeio/${id}` : '/cadastrar-passeio';
     const encodedRedirect = encodeURIComponent(redirectTarget);
     return (
