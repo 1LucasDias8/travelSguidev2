@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import smtplib
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -629,7 +630,15 @@ def _sanitize_header(value: str) -> str:
 
 
 def _is_valid_smtp_host(host: str) -> bool:
-    return bool(SMTP_HOST_REGEX.match(host)) and not host.startswith(".") and not host.endswith(".")
+    clean = (host or "").strip()
+    if not clean or clean.isdigit():
+        return False
+    return (
+        bool(SMTP_HOST_REGEX.match(clean))
+        and not clean.startswith(".")
+        and not clean.endswith(".")
+        and ("." in clean or clean.lower() == "localhost")
+    )
 
 
 _gate_attempts: Dict[str, Dict[str, float]] = {}
@@ -840,8 +849,10 @@ def _serialize_script_json(data: Dict[str, Any]) -> str:
 
 def _normalize_smtp_password(raw_pass: str, host: str) -> str:
     trimmed = (raw_pass or "").strip()
-    if "gmail" in host.lower() and re.fullmatch(r"([a-z0-9]{4}\s+){3}[a-z0-9]{4}", trimmed, flags=re.IGNORECASE):
-        return re.sub(r"\s+", "", trimmed)
+    if "gmail" in host.lower():
+        compact = re.sub(r"[\s-]+", "", trimmed)
+        if re.fullmatch(r"[a-z0-9]{16}", compact, flags=re.IGNORECASE):
+            return compact
     return raw_pass
 
 
@@ -850,15 +861,45 @@ def _read_dotenv_fallback() -> Dict[str, str]:
     try:
         from dotenv import dotenv_values
     except ImportError:
-        return merged
+        dotenv_values = None
 
     base_dir = Path(__file__).resolve().parent
     for env_path in (base_dir / ".env", base_dir.parent / ".env"):
-        if env_path.is_file():
+        if not env_path.is_file():
+            continue
+        if dotenv_values is not None:
             for k, v in dotenv_values(env_path).items():
                 if k and isinstance(v, str) and v.strip() != "":
                     merged[k] = v
+        else:
+            try:
+                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip()
+                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                        val = val[1:-1]
+                    if key and val != "":
+                        merged[key] = val
+            except OSError:
+                pass
     return merged
+
+
+def _parse_valid_smtp_port(raw: Any) -> int:
+    try:
+        val = int(str(raw or "").strip())
+        return val if 1 <= val <= 65535 else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def _is_smtp_placeholder(val: str) -> bool:
+    lower = (val or "").strip().lower()
+    return not lower or "seu-email@" in lower or lower in {"my_smtp_pass", "changeme"}
 
 
 def get_effective_smtp_config() -> Dict[str, Any]:
@@ -871,23 +912,49 @@ def get_effective_smtp_config() -> Dict[str, Any]:
         row = None
 
     file_env = _read_dotenv_fallback()
-    explicit_env_host = (file_env.get("SMTP_HOST") or os.getenv("SMTP_HOST") or "").strip()
-    explicit_env_port = int(file_env.get("SMTP_PORT") or os.getenv("SMTP_PORT") or 0)
-    explicit_env_user = (file_env.get("SMTP_USER") or os.getenv("SMTP_USER") or "").strip()
-    env_pass = file_env.get("SMTP_PASS") or os.getenv("SMTP_PASS") or ""
-    explicit_env_from = (file_env.get("SMTP_FROM") or os.getenv("SMTP_FROM") or "").strip()
+    raw_rt_host = (os.getenv("SMTP_HOST") or "").strip()
+    raw_rt_port = (os.getenv("SMTP_PORT") or "").strip()
+    rt_host = raw_rt_host if _is_valid_smtp_host(raw_rt_host) else (raw_rt_port if _is_valid_smtp_host(raw_rt_port) else "")
+    rt_port = _parse_valid_smtp_port(raw_rt_port) or (_parse_valid_smtp_port(raw_rt_host) if not _is_valid_smtp_host(raw_rt_host) else 0)
+    raw_rt_user = (os.getenv("SMTP_USER") or "").strip()
+    rt_user = raw_rt_user if (not _is_smtp_placeholder(raw_rt_user) and "@" in raw_rt_user) else ""
+    raw_rt_pass = os.getenv("SMTP_PASS") or ""
+    rt_pass = raw_rt_pass if not _is_smtp_placeholder(raw_rt_pass) else ""
+    raw_rt_from = (os.getenv("SMTP_FROM") or "").strip()
+    rt_from = raw_rt_from if (not _is_smtp_placeholder(raw_rt_from) and "@" in raw_rt_from) else ""
 
-    db_host = ((row or {}).get("smtp_host") or "").strip()
-    db_user = ((row or {}).get("smtp_user") or "").strip()
+    raw_fl_host = (file_env.get("SMTP_HOST") or "").strip()
+    fl_host = raw_fl_host if _is_valid_smtp_host(raw_fl_host) else ""
+    fl_port = _parse_valid_smtp_port(file_env.get("SMTP_PORT"))
+    raw_fl_user = (file_env.get("SMTP_USER") or "").strip()
+    fl_user = raw_fl_user if (not _is_smtp_placeholder(raw_fl_user) and "@" in raw_fl_user) else ""
+    raw_fl_pass = file_env.get("SMTP_PASS") or ""
+    fl_pass = raw_fl_pass if not _is_smtp_placeholder(raw_fl_pass) else ""
+    raw_fl_from = (file_env.get("SMTP_FROM") or "").strip()
+    fl_from = raw_fl_from if (not _is_smtp_placeholder(raw_fl_from) and "@" in raw_fl_from) else ""
+
+    explicit_env_host = rt_host or fl_host
+    explicit_env_port = rt_port or fl_port
+    explicit_env_user = rt_user or fl_user
+    env_pass = rt_pass or fl_pass
+    explicit_env_from = rt_from or fl_from
+
+    raw_db_host = ((row or {}).get("smtp_host") or "").strip()
+    db_host = raw_db_host if _is_valid_smtp_host(raw_db_host) else ""
+    raw_db_user = ((row or {}).get("smtp_user") or "").strip()
+    db_user = raw_db_user if (not _is_smtp_placeholder(raw_db_user) and "@" in raw_db_user) else ""
     db_pass = (row or {}).get("smtp_pass") or ""
-    db_from = ((row or {}).get("smtp_from") or "").strip()
+    raw_db_from = ((row or {}).get("smtp_from") or "").strip()
+    db_from = raw_db_from if (not _is_smtp_placeholder(raw_db_from) and "@" in raw_db_from) else ""
 
-    using_env_credentials = (not db_pass) and bool(env_pass)
+    using_runtime_env = bool(rt_pass)
+    using_env_credentials = using_runtime_env or ((not db_pass) and bool(env_pass))
     host = (explicit_env_host if using_env_credentials and explicit_env_host else "") or db_host or explicit_env_host or "smtp.gmail.com"
-    port = explicit_env_port if (using_env_credentials and explicit_env_port) else (int(row["smtp_port"]) if row and row.get("smtp_port") else (explicit_env_port or 587))
+    db_port = _parse_valid_smtp_port(row.get("smtp_port") if row else 0)
+    port = explicit_env_port if (using_env_credentials and explicit_env_port) else (db_port or explicit_env_port or 587)
     secure = True if port == 465 else (False if port == 587 else (bool(int(row["smtp_secure"])) if row is not None else False))
     user = (explicit_env_user if using_env_credentials and explicit_env_user else "") or db_user or explicit_env_user or "lucasdias20032002@gmail.com"
-    raw_password = db_pass or env_pass
+    raw_password = rt_pass or db_pass or env_pass
     password = _normalize_smtp_password(raw_password, host) if raw_password else ""
     from_addr = (
         (explicit_env_from if using_env_credentials and explicit_env_from else "")
@@ -896,8 +963,10 @@ def get_effective_smtp_config() -> Dict[str, Any]:
         or explicit_env_from
         or f"travelSguide <{user}>"
     )
+    if "@" not in from_addr:
+        from_addr = f"travelSguide <{user}>"
     is_enabled = bool(int(row["is_enabled"])) if row is not None else True
-    password_source = "database" if db_pass else ("env" if env_pass else "none")
+    password_source = "env" if rt_pass else ("database" if db_pass else ("env" if env_pass else "none"))
     updated_at = row["updated_at"].isoformat() if row and row.get("updated_at") else None
 
     return {
@@ -911,6 +980,39 @@ def get_effective_smtp_config() -> Dict[str, Any]:
         "password_source": password_source,
         "updated_at": updated_at,
     }
+
+
+def _send_smtp_message_with_fallback(cfg: Dict[str, Any], msg: EmailMessage) -> None:
+    tls_ctx = ssl.create_default_context()
+    ports = [int(cfg["port"])]
+    if ports[0] == 587:
+        ports.append(465)
+    elif ports[0] == 465:
+        ports.append(587)
+
+    last_err: Optional[Exception] = None
+    for idx, port in enumerate(ports):
+        try:
+            use_ssl = port == 465 or (port != 587 and bool(cfg["secure"]))
+            if use_ssl:
+                with smtplib.SMTP_SSL(cfg["host"], port, timeout=15, context=tls_ctx) as server:
+                    server.ehlo()
+                    server.login(cfg["user"], cfg["pass"])
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(cfg["host"], port, timeout=15) as server:
+                    server.ehlo()
+                    server.starttls(context=tls_ctx)
+                    server.ehlo()
+                    server.login(cfg["user"], cfg["pass"])
+                    server.send_message(msg)
+            return
+        except smtplib.SMTPAuthenticationError:
+            raise
+        except Exception as err:
+            last_err = err
+            if idx + 1 >= len(ports):
+                raise last_err
 
 
 def dispatch_tracked_email(
@@ -943,17 +1045,7 @@ def dispatch_tracked_email(
             msg.set_content(text_body)
             msg.add_alternative(html_body, subtype="html")
 
-            if cfg["port"] == 465 or (cfg["port"] != 587 and cfg["secure"]):
-                with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=15) as server:
-                    server.login(cfg["user"], cfg["pass"])
-                    server.send_message(msg)
-            else:
-                with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
-                    server.ehlo()
-                    server.starttls()
-                    server.ehlo()
-                    server.login(cfg["user"], cfg["pass"])
-                    server.send_message(msg)
+            _send_smtp_message_with_fallback(cfg, msg)
             status = "sent"
             message_id = msg.get("Message-ID")
         except Exception as err:
@@ -2073,15 +2165,7 @@ def submit_guide_application(body: GuideApplicationRequest):
             msg.set_content(
                 f"Nome: {body.name}\nE-mail: {body.email}\nCidade: {body.city}\nExperiência: {body.experience}"
             )
-            if cfg["secure"] or cfg["port"] == 465:
-                with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=15) as server:
-                    server.login(cfg["user"], cfg["pass"])
-                    server.send_message(msg)
-            else:
-                with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
-                    server.starttls()
-                    server.login(cfg["user"], cfg["pass"])
-                    server.send_message(msg)
+            _send_smtp_message_with_fallback(cfg, msg)
         except Exception as err:
             print(f"Erro ao enviar e-mail SMTP: {err}")
             return {"success": True, "warning": "Email delivery failed"}

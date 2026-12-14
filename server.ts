@@ -889,12 +889,18 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         ensureDatabaseInitialized(),
         new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
+      const smtpCfg = await getEffectiveSmtpConfig().catch(() => null);
       res.status(200).json({
         status: "ok",
         database: isDatabaseConfigured ? "neon-postgresql" : "sqlite-fallback",
         db_ready: isDatabaseReady,
         persistence: isDatabaseConfigured ? "network" : "local",
         runtime: isVercel ? "vercel-serverless" : "node-server",
+        smtp_configured: Boolean(smtpCfg?.pass),
+        smtp_enabled: Boolean(smtpCfg?.is_enabled),
+        smtp_host: smtpCfg?.host || "smtp.gmail.com",
+        smtp_port: smtpCfg?.port || 587,
+        smtp_source: smtpCfg?.password_source || "none",
         server_time: new Date().toISOString(),
       });
     } catch (error) {
@@ -1319,7 +1325,12 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
   const sanitizeHeader = (str: string) => str.replace(/[\r\n]+/g, " ").trim();
   const isValidEmail = (email: string) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email);
-  const isValidSmtpHost = (host: string) => /^[a-zA-Z0-9.-]{3,253}$/.test(host) && !host.startsWith(".") && !host.endsWith(".");
+  const isValidSmtpHost = (host: string) =>
+    /^[a-zA-Z0-9.-]{3,253}$/.test(host) &&
+    !host.startsWith(".") &&
+    !host.endsWith(".") &&
+    !/^\d+$/.test(host) &&
+    (host.includes(".") || host.toLowerCase() === "localhost");
 
   const getConfiguredPublicAppUrl = () => {
     const envAppUrl = (process.env.APP_URL || "").trim();
@@ -1433,6 +1444,76 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       .replace(/>/g, "\\u003e")
       .replace(/&/g, "\\u0026");
 
+  const resolveEmailBaseUrl = (req?: express.Request) => {
+    if (req) {
+      const origin = resolveAppOrigin(req);
+      if (origin && !origin.startsWith("http://localhost:3000")) {
+        return origin.replace(/\/+$/, "");
+      }
+      const configured = getConfiguredPublicAppUrl();
+      if (configured) {
+        return configured.replace(/\/+$/, "");
+      }
+      if (origin) {
+        return origin.replace(/\/+$/, "");
+      }
+    }
+    return (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
+  };
+
+  const signGuideApprovalToken = (payload: {
+    applicationId?: number | null;
+    userId?: number | null;
+    email: string;
+  }) => {
+    const cleanEmail = String(payload.email || "").trim().toLowerCase();
+    const tokenObj = {
+      scope: "guide_approval",
+      applicationId: payload.applicationId && Number(payload.applicationId) > 0 ? Number(payload.applicationId) : null,
+      userId: payload.userId && Number(payload.userId) > 0 ? Number(payload.userId) : null,
+      email: cleanEmail,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(tokenObj)).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    return `${payloadB64}.${sig}`;
+  };
+
+  const verifyGuideApprovalToken = (token: unknown) => {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.trim().split(".");
+    if (parts.length !== 2) return null;
+    const [payloadB64, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+      if (
+        !decoded ||
+        decoded.scope !== "guide_approval" ||
+        typeof decoded.email !== "string" ||
+        !isValidEmail(decoded.email) ||
+        typeof decoded.exp !== "number" ||
+        Date.now() > decoded.exp
+      ) {
+        return null;
+      }
+      return decoded as {
+        scope: "guide_approval";
+        applicationId: number | null;
+        userId: number | null;
+        email: string;
+        exp: number;
+      };
+    } catch {
+      return null;
+    }
+  };
+
   interface EffectiveSmtpConfig {
     host: string;
     port: number;
@@ -1467,8 +1548,11 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
   const normalizeSmtpPassword = (rawPass: string, host: string): string => {
     const trimmed = rawPass.trim();
-    if (host.toLowerCase().includes("gmail") && /^([a-z0-9]{4}\s+){3}[a-z0-9]{4}$/i.test(trimmed)) {
-      return trimmed.replace(/\s+/g, "");
+    if (host.toLowerCase().includes("gmail")) {
+      const compact = trimmed.replace(/[\s-]+/g, "");
+      if (/^[a-z0-9]{16}$/i.test(compact)) {
+        return compact;
+      }
     }
     return rawPass;
   };
@@ -1482,26 +1566,66 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       row = null;
     }
 
+    const parseValidSmtpPort = (raw: unknown): number => {
+      const n = Number(String(raw ?? "").trim());
+      return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 0;
+    };
+    const isPlaceholderValue = (val: string): boolean => {
+      const lower = val.trim().toLowerCase();
+      return !lower || lower.includes("seu-email@") || lower === "my_smtp_pass" || lower === "changeme";
+    };
+
     const fileEnv = readEnvFallbackMap();
-    const explicitEnvHost = (fileEnv.SMTP_HOST || process.env.SMTP_HOST || "").trim();
-    const explicitEnvPort = Number(fileEnv.SMTP_PORT || process.env.SMTP_PORT || 0);
-    const explicitEnvUser = (fileEnv.SMTP_USER || process.env.SMTP_USER || "").trim();
-    const envPass = fileEnv.SMTP_PASS || process.env.SMTP_PASS || "";
-    const explicitEnvFrom = (fileEnv.SMTP_FROM || process.env.SMTP_FROM || "").trim();
+    const rawRuntimeHost = (process.env.SMTP_HOST || "").trim();
+    const rawRuntimePort = (process.env.SMTP_PORT || "").trim();
+    const runtimeEnvHost = isValidSmtpHost(rawRuntimeHost)
+      ? rawRuntimeHost
+      : isValidSmtpHost(rawRuntimePort)
+        ? rawRuntimePort
+        : "";
+    const runtimeEnvPort =
+      parseValidSmtpPort(rawRuntimePort) ||
+      (!isValidSmtpHost(rawRuntimeHost) ? parseValidSmtpPort(rawRuntimeHost) : 0);
 
-    const dbHost = (row?.smtp_host || "").trim();
-    const dbUser = (row?.smtp_user || "").trim();
+    const rawRuntimeUser = (process.env.SMTP_USER || "").trim();
+    const runtimeEnvUser = !isPlaceholderValue(rawRuntimeUser) && rawRuntimeUser.includes("@") ? rawRuntimeUser : "";
+    const rawRuntimePass = (process.env.SMTP_PASS || "").trim();
+    const runtimeEnvPass = !isPlaceholderValue(rawRuntimePass) ? process.env.SMTP_PASS || "" : "";
+    const rawRuntimeFrom = (process.env.SMTP_FROM || "").trim();
+    const runtimeEnvFrom = !isPlaceholderValue(rawRuntimeFrom) && rawRuntimeFrom.includes("@") ? rawRuntimeFrom : "";
+
+    const rawFileHost = (fileEnv.SMTP_HOST || "").trim();
+    const fileEnvHost = isValidSmtpHost(rawFileHost) ? rawFileHost : "";
+    const fileEnvPort = parseValidSmtpPort(fileEnv.SMTP_PORT);
+    const rawFileUser = (fileEnv.SMTP_USER || "").trim();
+    const fileEnvUser = !isPlaceholderValue(rawFileUser) && rawFileUser.includes("@") ? rawFileUser : "";
+    const rawFilePass = (fileEnv.SMTP_PASS || "").trim();
+    const fileEnvPass = !isPlaceholderValue(rawFilePass) ? fileEnv.SMTP_PASS || "" : "";
+    const rawFileFrom = (fileEnv.SMTP_FROM || "").trim();
+    const fileEnvFrom = !isPlaceholderValue(rawFileFrom) && rawFileFrom.includes("@") ? rawFileFrom : "";
+
+    const explicitEnvHost = runtimeEnvHost || fileEnvHost;
+    const explicitEnvPort = runtimeEnvPort || fileEnvPort;
+    const explicitEnvUser = runtimeEnvUser || fileEnvUser;
+    const envPass = runtimeEnvPass || fileEnvPass;
+    const explicitEnvFrom = runtimeEnvFrom || fileEnvFrom;
+
+    const rawDbHost = (row?.smtp_host || "").trim();
+    const dbHost = isValidSmtpHost(rawDbHost) ? rawDbHost : "";
+    const rawDbUser = (row?.smtp_user || "").trim();
+    const dbUser = !isPlaceholderValue(rawDbUser) && rawDbUser.includes("@") ? rawDbUser : "";
     const dbPass = row?.smtp_pass || "";
-    const dbFrom = (row?.smtp_from || "").trim();
+    const rawDbFrom = (row?.smtp_from || "").trim();
+    const dbFrom = !isPlaceholderValue(rawDbFrom) && rawDbFrom.includes("@") ? rawDbFrom : "";
 
-    const usingEnvCredentials = !dbPass && Boolean(envPass);
+    const usingRuntimeEnv = Boolean(runtimeEnvPass);
+    const usingEnvCredentials = usingRuntimeEnv || (!dbPass && Boolean(envPass));
     const host = (usingEnvCredentials && explicitEnvHost) || dbHost || explicitEnvHost || "smtp.gmail.com";
+    const dbPort = parseValidSmtpPort(row?.smtp_port);
     const port =
       usingEnvCredentials && explicitEnvPort
         ? explicitEnvPort
-        : row?.smtp_port
-          ? Number(row.smtp_port)
-          : explicitEnvPort || 587;
+        : dbPort || explicitEnvPort || 587;
     const secure =
       port === 465
         ? true
@@ -1511,16 +1635,23 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
             ? Boolean(Number(row.smtp_secure))
             : false;
     const user = (usingEnvCredentials && explicitEnvUser) || dbUser || explicitEnvUser || "lucasdias20032002@gmail.com";
-    const rawPass = dbPass || envPass;
+    const rawPass = runtimeEnvPass || dbPass || envPass;
     const pass = rawPass ? normalizeSmtpPassword(rawPass, host) : "";
-    const from =
+    const candidateFrom =
       (usingEnvCredentials && explicitEnvFrom) ||
       (usingEnvCredentials && explicitEnvUser ? `travelSguide <${user}>` : "") ||
       dbFrom ||
       explicitEnvFrom ||
       `travelSguide <${user}>`;
+    const from = candidateFrom.includes("@") ? candidateFrom : `travelSguide <${user}>`;
     const is_enabled = row ? Boolean(Number(row.is_enabled)) : true;
-    const password_source: "database" | "env" | "none" = dbPass ? "database" : envPass ? "env" : "none";
+    const password_source: "database" | "env" | "none" = runtimeEnvPass
+      ? "env"
+      : dbPass
+        ? "database"
+        : envPass
+          ? "env"
+          : "none";
 
     return {
       host,
@@ -1535,18 +1666,163 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     };
   };
 
-  const createEmailTransporter = (cfg: EffectiveSmtpConfig) => {
-    const useDirectTls = cfg.port === 465 ? true : cfg.port === 587 ? false : cfg.secure;
-    return nodemailer.createTransport({
+  const getEffectiveSmtpCandidates = async (): Promise<EffectiveSmtpConfig[]> => {
+    let row: any = null;
+    try {
+      const res = await pool.query("SELECT * FROM smtp_settings WHERE id = 1");
+      row = res.rows[0] || null;
+    } catch {
+      row = null;
+    }
+
+    const parseValidSmtpPort = (raw: unknown): number => {
+      const n = Number(String(raw ?? "").trim());
+      return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 0;
+    };
+    const isPlaceholderValue = (val: string): boolean => {
+      const lower = val.trim().toLowerCase();
+      return !lower || lower.includes("seu-email@") || lower === "my_smtp_pass" || lower === "changeme";
+    };
+
+    const fileEnv = readEnvFallbackMap();
+    const rawRtHost = (process.env.SMTP_HOST || "").trim();
+    const rawRtPort = (process.env.SMTP_PORT || "").trim();
+    const rtHost = isValidSmtpHost(rawRtHost) ? rawRtHost : isValidSmtpHost(rawRtPort) ? rawRtPort : "";
+    const rtPort = parseValidSmtpPort(rawRtPort) || (!isValidSmtpHost(rawRtHost) ? parseValidSmtpPort(rawRtHost) : 0);
+    const rawRtUser = (process.env.SMTP_USER || "").trim();
+    const rtUser = !isPlaceholderValue(rawRtUser) && rawRtUser.includes("@") ? rawRtUser : "";
+    const rawRtPass = (process.env.SMTP_PASS || "").trim();
+    const rtPass = !isPlaceholderValue(rawRtPass) ? process.env.SMTP_PASS || "" : "";
+    const rawRtFrom = (process.env.SMTP_FROM || "").trim();
+    const rtFrom = !isPlaceholderValue(rawRtFrom) && rawRtFrom.includes("@") ? rawRtFrom : "";
+
+    const rawFlHost = (fileEnv.SMTP_HOST || "").trim();
+    const flHost = isValidSmtpHost(rawFlHost) ? rawFlHost : "";
+    const flPort = parseValidSmtpPort(fileEnv.SMTP_PORT);
+    const rawFlUser = (fileEnv.SMTP_USER || "").trim();
+    const flUser = !isPlaceholderValue(rawFlUser) && rawFlUser.includes("@") ? rawFlUser : "";
+    const rawFlPass = (fileEnv.SMTP_PASS || "").trim();
+    const flPass = !isPlaceholderValue(rawFlPass) ? fileEnv.SMTP_PASS || "" : "";
+    const rawFlFrom = (fileEnv.SMTP_FROM || "").trim();
+    const flFrom = !isPlaceholderValue(rawFlFrom) && rawFlFrom.includes("@") ? rawFlFrom : "";
+
+    const rawDbHost = (row?.smtp_host || "").trim();
+    const dbHost = isValidSmtpHost(rawDbHost) ? rawDbHost : "";
+    const dbPort = parseValidSmtpPort(row?.smtp_port);
+    const rawDbUser = (row?.smtp_user || "").trim();
+    const dbUser = !isPlaceholderValue(rawDbUser) && rawDbUser.includes("@") ? rawDbUser : "";
+    const dbPass = row?.smtp_pass || "";
+    const rawDbFrom = (row?.smtp_from || "").trim();
+    const dbFrom = !isPlaceholderValue(rawDbFrom) && rawDbFrom.includes("@") ? rawDbFrom : "";
+    const is_enabled = row ? Boolean(Number(row.is_enabled)) : true;
+
+    const buildCandidate = (
+      rawPassVal: string,
+      candidateHost: string,
+      candidatePort: number,
+      candidateUser: string,
+      candidateFrom: string,
+      source: "database" | "env" | "none"
+    ): EffectiveSmtpConfig | null => {
+      const host = candidateHost || dbHost || flHost || "smtp.gmail.com";
+      const pass = rawPassVal ? normalizeSmtpPassword(rawPassVal, host) : "";
+      if (!pass) return null;
+      const port = candidatePort || dbPort || flPort || 587;
+      const user = candidateUser || dbUser || flUser || "lucasdias20032002@gmail.com";
+      const fromRaw = candidateFrom || (candidateUser ? `travelSguide <${user}>` : "") || dbFrom || flFrom || `travelSguide <${user}>`;
+      const from = fromRaw.includes("@") ? fromRaw : `travelSguide <${user}>`;
+      const secure = port === 465 ? true : port === 587 ? false : Boolean(Number(row?.smtp_secure));
+      return {
+        host,
+        port,
+        secure,
+        user,
+        pass,
+        from,
+        is_enabled,
+        password_source: source,
+        updated_at: row?.updated_at || null,
+      };
+    };
+
+    const rawCandidates = [
+      buildCandidate(rtPass, rtHost, rtPort, rtUser, rtFrom, "env"),
+      buildCandidate(dbPass, dbHost, dbPort, dbUser, dbFrom, "database"),
+      buildCandidate(flPass, flHost, flPort, flUser, flFrom, "env"),
+    ].filter((c): c is EffectiveSmtpConfig => c !== null);
+
+    const seen = new Set<string>();
+    const deduped: EffectiveSmtpConfig[] = [];
+    for (const c of rawCandidates) {
+      const key = `${c.host}|${c.port}|${c.user}|${c.pass}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(c);
+      }
+    }
+
+    if (deduped.length === 0) {
+      deduped.push(await getEffectiveSmtpConfig());
+    }
+    return deduped;
+  };
+
+  const createEmailTransporter = (
+    cfg: EffectiveSmtpConfig,
+    override?: { port?: number; forceIpv4?: boolean }
+  ) => {
+    const targetPort = override?.port ?? cfg.port;
+    const useDirectTls = targetPort === 465 ? true : targetPort === 587 ? false : cfg.secure;
+    const transportOptions: Record<string, any> = {
       host: cfg.host,
-      port: cfg.port,
+      port: targetPort,
       secure: useDirectTls,
-      requireTLS: !useDirectTls && cfg.port === 587,
+      requireTLS: !useDirectTls && targetPort === 587,
       auth: cfg.pass ? { user: cfg.user, pass: cfg.pass } : undefined,
       connectionTimeout: 12000,
       greetingTimeout: 12000,
       socketTimeout: 15000,
-    });
+      tls: {
+        minVersion: "TLSv1.2",
+        servername: cfg.host,
+      },
+    };
+    if (override?.forceIpv4) {
+      transportOptions.family = 4;
+    }
+    return nodemailer.createTransport(transportOptions);
+  };
+
+  const isRetryableSmtpTransportError = (err: any): boolean => {
+    const code = String(err?.code || "").toUpperCase();
+    const msg = String(err?.message || "").toLowerCase();
+    if (code === "EAUTH" || err?.responseCode === 535 || err?.responseCode === 534) {
+      return false;
+    }
+    return (
+      code === "ETIMEDOUT" ||
+      code === "ECONNREFUSED" ||
+      code === "ESOCKET" ||
+      code === "ENETUNREACH" ||
+      code === "EHOSTUNREACH" ||
+      code === "ECONNRESET" ||
+      msg.includes("greeting never received") ||
+      msg.includes("connection timeout") ||
+      msg.includes("timed out") ||
+      msg.includes("starttls") ||
+      msg.includes("wrong version number") ||
+      msg.includes("tls")
+    );
+  };
+
+  const getSmtpAttemptPlan = (cfg: EffectiveSmtpConfig): Array<{ port: number; forceIpv4: boolean }> => {
+    const attempts: Array<{ port: number; forceIpv4: boolean }> = [{ port: cfg.port, forceIpv4: true }];
+    if (cfg.port === 587) {
+      attempts.push({ port: 465, forceIpv4: true });
+    } else if (cfg.port === 465) {
+      attempts.push({ port: 587, forceIpv4: true });
+    }
+    return attempts;
   };
 
   const dispatchTrackedEmail = async ({
@@ -1569,32 +1845,57 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     const cleanEmail = sanitizeHeader(recipientEmail);
     const cleanName = sanitizeHeader(recipientName || cleanEmail.split("@")[0] || "Usuário");
     const cleanSubject = sanitizeHeader(subject);
-    const cfg = await getEffectiveSmtpConfig();
+    const candidates = await getEffectiveSmtpCandidates();
+    const primaryCfg = candidates[0];
 
     let status = "pending_smtp";
     let messageId: string | null = null;
     let errorMsg: string | null = null;
 
-    if (!cfg.is_enabled) {
+    if (!primaryCfg.is_enabled) {
       status = "pending_smtp";
       errorMsg = "Disparo SMTP desativado nas configurações do administrador.";
-    } else if (cfg.pass) {
-      try {
-        const transporter = createEmailTransporter(cfg);
-        const info = await transporter.sendMail({
-          from: sanitizeHeader(cfg.from),
-          to: cleanEmail,
-          subject: cleanSubject,
-          text: textBody,
-          html: htmlBody,
-        });
-        status = "sent";
-        messageId = info.messageId || null;
-        console.log(`E-mail (${emailType}) enviado para ${cleanEmail} (messageId=${messageId})`);
-      } catch (err: any) {
-        status = "failed";
-        errorMsg = err?.message || "Falha ao enviar e-mail via SMTP";
-        console.error(`Erro ao enviar e-mail (${emailType}) para ${cleanEmail}:`, err?.message || err);
+    } else if (candidates.some((c) => Boolean(c.pass))) {
+      outerLoop: for (const cfg of candidates) {
+        if (!cfg.pass) continue;
+        const attempts = getSmtpAttemptPlan(cfg);
+        for (let idx = 0; idx < attempts.length; idx++) {
+          const attempt = attempts[idx];
+          const transporter = createEmailTransporter(cfg, attempt);
+          try {
+            const info = await transporter.sendMail({
+              from: sanitizeHeader(cfg.from),
+              to: cleanEmail,
+              subject: cleanSubject,
+              text: textBody,
+              html: htmlBody,
+            });
+            status = "sent";
+            messageId = info.messageId || null;
+            errorMsg = null;
+            console.log(
+              `E-mail (${emailType}) enviado para ${cleanEmail} via ${cfg.host}:${attempt.port} (${cfg.password_source}, messageId=${messageId})`
+            );
+            break outerLoop;
+          } catch (err: any) {
+            status = "failed";
+            errorMsg = err?.message || "Falha ao enviar e-mail via SMTP";
+            console.error(
+              `Erro ao enviar e-mail (${emailType}) para ${cleanEmail} via ${cfg.host}:${attempt.port} (${cfg.password_source}):`,
+              err?.message || err
+            );
+            const hasNextAttempt = idx + 1 < attempts.length;
+            if (!hasNextAttempt || !isRetryableSmtpTransportError(err)) {
+              break;
+            }
+          } finally {
+            try {
+              transporter.close();
+            } catch {
+              // Ignore transporter close errors
+            }
+          }
+        }
       }
     } else {
       errorMsg = "Senha SMTP não configurada no painel ou nas variáveis de ambiente.";
@@ -1631,22 +1932,28 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     name,
     email,
     role,
+    isVerified = false,
+    appBaseUrl,
   }: {
     userId: number | null;
     name: string;
     email: string;
     role: string;
+    isVerified?: boolean;
+    appBaseUrl?: string;
   }) => {
     const cleanEmail = sanitizeHeader(email);
     const cleanName = sanitizeHeader(name || cleanEmail.split("@")[0] || "Viajante");
     const safeNameHtml = escapeHtml(cleanName);
     const safeEmailHtml = escapeHtml(cleanEmail);
     const isGuide = role === "guide";
-    const roleLabel = isGuide ? "Guia Credenciado" : role === "admin" ? "Administrador" : "Viajante";
-    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
+    const roleLabel = isGuide ? "Guia Parceiro" : role === "admin" ? "Administrador" : "Viajante";
+    const appUrl = (appBaseUrl || getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
     const targetPath = isGuide ? "/my-tours" : "/tours";
-    const ctaText = isGuide ? "Acessar Painel do Guia" : "Explorar Passeios";
+    const ctaText = isGuide
+      ? (isVerified ? "Acessar Painel do Guia" : "Acompanhar Aprovação no Painel")
+      : "Explorar Passeios";
     const subject = `Bem-vindo(a) à travelSguide, ${cleanName}!`;
 
     const textBody = [
@@ -1654,7 +1961,9 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       "",
       `Sua conta (${roleLabel}) foi criada com sucesso na plataforma travelSguide.`,
       isGuide
-        ? "Acesse o Painel do Guia para completar seu perfil (Chave Pix, cidade e biografia) e cadastrar seus passeios com roteiro, fotos e rotas no mapa."
+        ? (isVerified
+            ? "Seu perfil de Guia já está aprovado! Acesse o Painel do Guia para configurar sua chave Pix e cadastrar seus passeios."
+            : "Seu cadastro de Guia foi enviado para aprovação do administrador. Assim que for aprovado, a criação de novos passeios será liberada no seu Painel do Guia.")
         : "Agora você pode explorar passeios locais, verificar itinerários completos, conversar diretamente com os guias pelo chat e fazer reservas com pagamento Pix.",
       "",
       `Acesse: ${appUrl}${targetPath}`,
@@ -1673,11 +1982,14 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 20px 0; font-size: 14px;">
             <p style="margin: 0 0 6px;"><strong>Nome:</strong> ${safeNameHtml}</p>
             <p style="margin: 0 0 6px;"><strong>E-mail:</strong> ${safeEmailHtml}</p>
-            <p style="margin: 0;"><strong>Perfil:</strong> ${roleLabel}</p>
+            <p style="margin: 0 0 6px;"><strong>Perfil:</strong> ${roleLabel}</p>
+            ${isGuide ? `<p style="margin: 0;"><strong>Status do Guia:</strong> ${isVerified ? "Aprovado para criar passeios" : "Aguardando aprovação do administrador"}</p>` : ""}
           </div>
           ${
             isGuide
-              ? `<p>Como <strong>Guia Parceiro</strong>, você já pode acessar sua área administrativa para configurar sua chave Pix, biografia e cadastrar passeios com fotos, etapas do roteiro e rotas no mapa.</p>`
+              ? (isVerified
+                  ? `<p>Como <strong>Guia Parceiro</strong> aprovado, você já pode acessar o Painel do Guia para configurar sua chave Pix, biografia e cadastrar passeios com fotos, etapas do roteiro e rotas no mapa.</p>`
+                  : `<p>Seu cadastro como <strong>Guia Parceiro</strong> foi encaminhado para aprovação do administrador. O botão de liberação já foi enviado para análise e, assim que aprovado, você poderá cadastrar novos passeios no seu Painel do Guia.</p>`)
               : `<p>Como <strong>Viajante</strong>, você já pode explorar destinos brasileiros, tirar dúvidas em tempo real com os guias pelo chat e reservar suas experiências com segurança via Pix.</p>`
           }
           <div style="margin: 28px 0 12px;">
@@ -2004,9 +2316,15 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
   const sendGuideApplicationEmail = async (
     application: Record<string, any>,
-    stage: "submitted" | "confirmed" | "approved"
+    stage: "submitted" | "confirmed" | "approved" | "rejected",
+    options?: {
+      userId?: number | null;
+      appBaseUrl?: string;
+      skipApplicantEmail?: boolean;
+      skipOwnerEmail?: boolean;
+    }
   ) => {
-    const appUrl = (getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
+    const appUrl = (options?.appBaseUrl || getConfiguredPublicAppUrl() || "https://travelsguide.com.br").replace(/\/+$/, "");
     const safeAppUrl = escapeHtml(appUrl);
     const appId = Number(application.id) || 0;
     const appName = sanitizeHeader(String(application.name || "Guia Candidato"));
@@ -2019,33 +2337,60 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     const appExperience = String(application.experience || "Não informada").trim();
     const nowFormatted = new Date().toLocaleString("pt-BR");
 
+    let resolvedUserId = options?.userId ?? null;
+    if (!resolvedUserId && isValidEmail(appEmail)) {
+      const matchedUser = await pool
+        .query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1", [appEmail])
+        .catch(() => ({ rows: [] as any[] }));
+      if (matchedUser.rows.length > 0) {
+        resolvedUserId = Number(matchedUser.rows[0].id);
+      }
+    }
+
+    const approvalToken = signGuideApprovalToken({
+      applicationId: appId || null,
+      userId: resolvedUserId,
+      email: appEmail || "guia@travelsguide.com.br",
+    });
+    const approvalUrl = `${appUrl}/aprovar-guia?token=${encodeURIComponent(approvalToken)}`;
+    const safeApprovalUrl = escapeHtml(approvalUrl);
+
     const stageMeta =
       stage === "confirmed"
         ? {
             emailType: "guide_application_confirmed",
             color: "#059669",
-            badgeText: "Dados Confirmados pelo Guia",
+            badgeText: "Dados Confirmados pelo Guia · Aguardando Aprovação",
             headline: "Confirmação de Dados — Guia Parceiro",
-            subject: `Confirmação de Guia Parceiro #${appId} · ${appName} (${appCity})`,
-            intro: "O candidato revisou e clicou no botão de confirmação dos dados informados na página Torne-se um Guia Parceiro.",
+            subject: `Aprovar Guia Parceiro #${appId} · ${appName} (${appCity})`,
+            intro: "O candidato revisou e confirmou os dados enviados. Clique no botão abaixo para aprovar o cadastro como guia e liberar a criação de passeios.",
           }
         : stage === "approved"
           ? {
               emailType: "guide_application_approved",
               color: "#047857",
-              badgeText: "Candidatura Aprovada",
+              badgeText: "Cadastro Aprovado · Criação de Passeios Liberada",
               headline: "Cadastro de Guia Parceiro Aprovado",
               subject: `Guia Parceiro Aprovado #${appId} · ${appName} (${appCity})`,
-              intro: "Esta candidatura de guia parceiro foi aprovada no painel administrativo da plataforma.",
+              intro: "Este cadastro de guia parceiro foi aprovado e a criação de novos passeios já está liberada.",
             }
-          : {
-              emailType: "guide_application_submitted",
-              color: "#2563eb",
-              badgeText: "Cadastro Concluído",
-              headline: "Novo Cadastro — Torne-se um Guia Parceiro",
-              subject: `Novo Cadastro de Guia Parceiro #${appId} · ${appName} (${appCity})`,
-              intro: "Um novo profissional concluiu o cadastro na página Torne-se um Guia Parceiro com os dados abaixo.",
-            };
+          : stage === "rejected"
+            ? {
+                emailType: "guide_application_rejected",
+                color: "#dc2626",
+                badgeText: "Cadastro Recusado",
+                headline: "Cadastro de Guia Não Aprovado",
+                subject: `Cadastro de Guia Recusado #${appId} · ${appName}`,
+                intro: "Este cadastro de guia parceiro foi marcado como não aprovado.",
+              }
+            : {
+                emailType: "guide_application_submitted",
+                color: "#2563eb",
+                badgeText: "Novo Cadastro · Aguardando Aprovação",
+                headline: "Novo Cadastro de Guia — Aprovação Necessária",
+                subject: `Aprovar Cadastro de Guia #${appId} · ${appName} (${appCity})`,
+                intro: "Um profissional enviou os dados para atuar como guia na travelSguide. Clique no botão abaixo para aprovar o cadastro e liberar a criação de passeios.",
+              };
 
     const safeName = escapeHtml(appName);
     const safeEmail = escapeHtml(appEmail || "-");
@@ -2057,12 +2402,14 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     const safeExperience = escapeHtml(appExperience).replace(/\r?\n/g, "<br>");
     const safeNow = escapeHtml(nowFormatted);
 
+    const needsApprovalButton = stage === "submitted" || stage === "confirmed";
+
     const ownerText = [
       `travelSguide — ${stageMeta.headline}`,
       "",
       stageMeta.intro,
       "",
-      `Código da Candidatura: #${appId}`,
+      `Código do Cadastro: #${appId}`,
       `Etapa: ${stageMeta.badgeText}`,
       `Nome Completo: ${appName}`,
       `E-mail Profissional: ${appEmail}`,
@@ -2076,8 +2423,29 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       appExperience,
       "",
       `Registrado em: ${nowFormatted}`,
-      `Gerenciar candidaturas: ${appUrl}/admin`,
+      needsApprovalButton
+        ? `APROVAR CADASTRO DE GUIA E LIBERAR PASSEIOS: ${approvalUrl}`
+        : `Acessar plataforma: ${appUrl}`,
     ].join("\n");
+
+    const ownerActionHtml = needsApprovalButton
+      ? `
+          <div style="margin: 24px 0 8px; padding: 18px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 14px; text-align: center;">
+            <p style="margin: 0 0 12px; font-size: 13px; color: #065f46; font-weight: 600;">
+              A criação de passeios permanecerá bloqueada até você aprovar este guia:
+            </p>
+            <a href="${safeApprovalUrl}" style="display: inline-block; background: #059669; color: #ffffff; text-decoration: none; font-weight: 700; padding: 14px 26px; border-radius: 12px; font-size: 15px;">
+              Aprovar Cadastro de Guia e Liberar Passeios
+            </a>
+          </div>
+        `
+      : `
+          <div style="margin: 24px 0 8px;">
+            <a href="${safeAppUrl}" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 14px;">
+              Abrir travelSguide
+            </a>
+          </div>
+        `;
 
     const ownerHtml = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
@@ -2088,7 +2456,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         <div style="padding: 26px 30px; color: #18181b; line-height: 1.6; font-size: 14px;">
           <p style="margin-top: 0;">${escapeHtml(stageMeta.intro)}</p>
           <table style="width: 100%; border-collapse: collapse; margin: 18px 0; background: #f8fafc; border-radius: 12px; overflow: hidden; border: 1px solid #e4e4e7;">
-            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Candidatura</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 700;">#${appId} (${escapeHtml(stageMeta.badgeText)})</td></tr>
+            <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Cadastro</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 700;">#${appId} (${escapeHtml(stageMeta.badgeText)})</td></tr>
             <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Nome Completo</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; font-weight: 600;">${safeName}</td></tr>
             <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">E-mail Profissional</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safeEmail}</td></tr>
             <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7; color: #52525b;">Telefone / WhatsApp</td><td style="padding: 10px 14px; border-bottom: 1px solid #e4e4e7;">${safePhone}</td></tr>
@@ -2102,11 +2470,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
             <p style="margin: 0 0 6px; font-weight: 700; color: #18181b;">Experiência / Apresentação:</p>
             <p style="margin: 0; color: #3f3f46;">${safeExperience}</p>
           </div>
-          <div style="margin: 24px 0 8px;">
-            <a href="${safeAppUrl}/admin" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 14px;">
-              Abrir Painel Administrativo
-            </a>
-          </div>
+          ${ownerActionHtml}
         </div>
       </div>
     `;
@@ -2114,41 +2478,53 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
     const ownerTargets = await getPurchaseNotificationTargets();
     const ownerResults: Array<Awaited<ReturnType<typeof dispatchTrackedEmail>>> = [];
 
-    for (const target of ownerTargets) {
-      const dispatched = await dispatchTrackedEmail({
-        userId: null,
-        recipientEmail: target.email,
-        recipientName: target.name,
-        emailType: stageMeta.emailType,
-        subject: stageMeta.subject,
-        textBody: ownerText,
-        htmlBody: ownerHtml,
-      });
-      ownerResults.push(dispatched);
-      if (dispatched.sent && target.recipientId) {
-        await pool
-          .query("UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1", [target.recipientId])
-          .catch(() => undefined);
+    if (!options?.skipOwnerEmail) {
+      for (const target of ownerTargets) {
+        const dispatched = await dispatchTrackedEmail({
+          userId: null,
+          recipientEmail: target.email,
+          recipientName: target.name,
+          emailType: stageMeta.emailType,
+          subject: stageMeta.subject,
+          textBody: ownerText,
+          htmlBody: ownerHtml,
+        });
+        ownerResults.push(dispatched);
+        if (dispatched.sent && target.recipientId) {
+          await pool
+            .query("UPDATE email_recipients SET last_sent_at = CURRENT_TIMESTAMP WHERE id = $1", [target.recipientId])
+            .catch(() => undefined);
+        }
       }
     }
 
     const ownerEmailSet = new Set(ownerTargets.map((t) => t.email));
     let applicantResult: Awaited<ReturnType<typeof dispatchTrackedEmail>> | null = null;
-    if (isValidEmail(appEmail) && !ownerEmailSet.has(appEmail)) {
+    if (!options?.skipApplicantEmail && isValidEmail(appEmail) && !ownerEmailSet.has(appEmail)) {
       const applicantSubject =
         stage === "confirmed"
           ? `Confirmação recebida #${appId} · Seja um Guia Parceiro travelSguide`
           : stage === "approved"
-            ? `Parabéns! Sua candidatura de Guia #${appId} foi aprovada`
-            : `Recebemos seu cadastro #${appId} · Guia Parceiro travelSguide`;
+            ? `Parabéns! Seu cadastro de Guia #${appId} foi aprovado`
+            : stage === "rejected"
+              ? `Atualização sobre seu cadastro de Guia #${appId}`
+              : `Recebemos seu cadastro #${appId} · Guia Parceiro travelSguide`;
+      const applicantTargetUrl = stage === "approved" ? `${appUrl}/cadastrar-passeio` : `${appUrl}/my-tours`;
+      const safeApplicantTargetUrl = escapeHtml(applicantTargetUrl);
+      const applicantCta = stage === "approved" ? "Cadastrar Meu Primeiro Passeio" : "Acessar Área do Guia";
+      const applicantIntro =
+        stage === "confirmed"
+          ? "Confirmamos o recebimento dos seus dados como Guia Parceiro. Seu cadastro está em análise e a criação de passeios será liberada assim que for aprovado pelo administrador."
+          : stage === "approved"
+            ? "Seu cadastro como Guia Parceiro na travelSguide foi aprovado! A criação de novos passeios já está liberada para sua conta."
+            : stage === "rejected"
+              ? "No momento seu cadastro de Guia Parceiro não foi aprovado. Caso queira atualizar suas informações, entre em contato conosco."
+              : "Recebemos os dados do seu cadastro de Guia Parceiro! A criação de novos passeios será liberada assim que o administrador aprovar seu cadastro.";
+
       const applicantText = [
         `Olá, ${appName}!`,
         "",
-        stage === "confirmed"
-          ? "Confirmamos o recebimento da sua revisão e confirmação de dados como Guia Parceiro na travelSguide."
-          : stage === "approved"
-            ? "Sua candidatura para atuar como Guia Parceiro na travelSguide foi aprovada!"
-            : "Recebemos seu cadastro na página Torne-se um Guia Parceiro da travelSguide.",
+        applicantIntro,
         "",
         `Código: #${appId}`,
         `Nome: ${appName}`,
@@ -2159,7 +2535,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         `Especialidades: ${appSpecialties}`,
         `Experiência: ${appExperience}`,
         "",
-        `Acesse a plataforma: ${appUrl}`,
+        `Acesse a plataforma: ${applicantTargetUrl}`,
       ].join("\n");
       const applicantHtml = `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; overflow: hidden;">
@@ -2169,7 +2545,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           </div>
           <div style="padding: 24px 28px; color: #18181b; line-height: 1.6; font-size: 14px;">
             <p style="margin-top: 0;">Olá, <strong>${safeName}</strong>!</p>
-            <p>${stage === "confirmed" ? "Seus dados de Guia Parceiro foram confirmados e encaminhados à nossa equipe." : stage === "approved" ? "Seu cadastro foi aprovado! Você já pode acessar a plataforma para divulgar seus passeios." : "Recebemos os dados preenchidos no seu cadastro de Guia Parceiro:"}</p>
+            <p>${escapeHtml(applicantIntro)}</p>
             <div style="background: #f4f4f5; border-radius: 12px; padding: 16px 20px; margin: 16px 0;">
               <p style="margin: 0 0 6px;"><strong>Código:</strong> #${appId}</p>
               <p style="margin: 0 0 6px;"><strong>Cidade:</strong> ${safeCity}</p>
@@ -2180,15 +2556,15 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
               <p style="margin: 0;"><strong>Experiência:</strong> ${safeExperience}</p>
             </div>
             <div style="margin: 20px 0 6px;">
-              <a href="${safeAppUrl}/login" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 11px 20px; border-radius: 10px; font-size: 14px;">
-                Acessar travelSguide
+              <a href="${safeApplicantTargetUrl}" style="display: inline-block; background: ${stageMeta.color}; color: #ffffff; text-decoration: none; font-weight: 600; padding: 11px 20px; border-radius: 10px; font-size: 14px;">
+                ${applicantCta}
               </a>
             </div>
           </div>
         </div>
       `;
       applicantResult = await dispatchTrackedEmail({
-        userId: null,
+        userId: resolvedUserId,
         recipientEmail: appEmail,
         recipientName: appName,
         emailType: stageMeta.emailType,
@@ -2207,9 +2583,53 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       recipient_email: ownerTargets.map((t) => t.email).join(", "),
       error_message: primaryOwner?.error_message ?? null,
       message: anySent
-        ? `E-mail com os dados do cadastro enviado para ${ownerTargets.map((t) => t.email).join(", ")}.`
+        ? `E-mail com os dados e botão de aprovação enviado para ${ownerTargets.map((t) => t.email).join(", ")}.`
         : primaryOwner?.error_message || `Notificação registrada para ${ownerTargets.map((t) => t.email).join(", ")}.`,
     };
+  };
+
+  const createPendingGuideApplicationAndNotify = async ({
+    user,
+    req,
+    skipApplicantEmail = true,
+    experienceNote = "Cadastro realizado na plataforma como Guia Parceiro. Aguardando aprovação para criação de passeios.",
+  }: {
+    user: Record<string, any>;
+    req?: express.Request;
+    skipApplicantEmail?: boolean;
+    experienceNote?: string;
+  }) => {
+    const cleanEmail = String(user.email || "").trim().toLowerCase();
+    const cleanName = String(user.name || "Guia Candidato").trim();
+    const existingPending = await pool.query(
+      `SELECT * FROM guide_applications WHERE LOWER(email) = $1 AND status IN ('pending', 'confirmed') ORDER BY id DESC LIMIT 1`,
+      [cleanEmail]
+    );
+    let application = existingPending.rows[0] || null;
+    if (!application) {
+      const insertedApp = await pool.query(
+        `INSERT INTO guide_applications (name, email, phone, city, pix_key, languages, specialties, experience, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+         RETURNING *`,
+        [
+          cleanName,
+          cleanEmail,
+          String(user.phone || ""),
+          String(user.city || "A informar"),
+          String(user.pix_key || ""),
+          String(user.languages || "Português"),
+          String(user.specialties || ""),
+          String(user.bio || "").trim() || experienceNote,
+        ]
+      );
+      application = insertedApp.rows[0];
+    }
+    const emailResult = await sendGuideApplicationEmail(application, "submitted", {
+      userId: Number(user.id) || null,
+      appBaseUrl: resolveEmailBaseUrl(req),
+      skipApplicantEmail,
+    });
+    return { application, emailResult };
   };
 
   app.get("/api/auth/me", async (req, res) => {
@@ -2259,6 +2679,8 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       const updatedRes = await pool.query(
         `UPDATE users
          SET role = 'guide',
+             is_verified = CASE WHEN is_verified = 1 OR verification_status = 'verified' THEN 1 ELSE 0 END,
+             verification_status = CASE WHEN is_verified = 1 OR verification_status = 'verified' THEN 'verified' ELSE 'pending' END,
              city = COALESCE(NULLIF($1, ''), city),
              phone = COALESCE(NULLIF($2, ''), phone),
              pix_key = COALESCE(NULLIF($3, ''), pix_key),
@@ -2280,7 +2702,19 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       const updatedUser = updatedRes.rows[0];
       const auth_token = signAuthToken(updatedUser as { id: number; email: string; role: string });
       setSessionCookie(req, res, auth_token);
-      res.json({ ...updatedUser, auth_token });
+
+      let email_notification = null;
+      if (Number(updatedUser.is_verified) !== 1 && updatedUser.verification_status !== "verified") {
+        const pendingInfo = await createPendingGuideApplicationAndNotify({
+          user: updatedUser,
+          req,
+          skipApplicantEmail: false,
+          experienceNote: "Solicitação de ativação do perfil de Guia Parceiro a partir de conta existente.",
+        }).catch(() => null);
+        email_notification = pendingInfo?.emailResult || null;
+      }
+
+      res.json({ ...updatedUser, auth_token, email_notification });
     } catch (error) {
       console.error("Erro ao ativar perfil de guia:", error);
       res.status(500).json({ error: "Erro ao ativar perfil de guia." });
@@ -2377,19 +2811,31 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
     try {
       const hashedPassword = hashPasscodeScrypt(cleanPassword);
+      const initialVerificationStatus = safeRole === "guide" ? "pending" : "none";
       const result = await pool.query(
-        `INSERT INTO users (name, email, password, role) VALUES ($1, $2, $3, $4) RETURNING ${SAFE_USER_RETURNING}`,
-        [cleanName, cleanEmail, hashedPassword, safeRole]
+        `INSERT INTO users (name, email, password, role, is_verified, verification_status) VALUES ($1, $2, $3, $4, 0, $5) RETURNING ${SAFE_USER_RETURNING}`,
+        [cleanName, cleanEmail, hashedPassword, safeRole, initialVerificationStatus]
       );
       const user = result.rows[0];
       const auth_token = signAuthToken(user as { id: number; email: string; role: string });
       setSessionCookie(req, res, auth_token);
+      const appBaseUrl = resolveEmailBaseUrl(req);
       const email_notification = await sendWelcomeEmail({
         userId: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
+        isVerified: Number(user.is_verified) === 1,
+        appBaseUrl,
       });
+      if (safeRole === "guide") {
+        await createPendingGuideApplicationAndNotify({
+          user,
+          req,
+          skipApplicantEmail: true,
+          experienceNote: "Cadastro rápido realizado como Guia na plataforma. Aguardando aprovação.",
+        }).catch(() => undefined);
+      }
       res.json({ ...user, auth_token, email_notification });
     } catch (error: any) {
       if (error.code === "23505") {
@@ -2429,12 +2875,24 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
             `UPDATE users
              SET avatar = COALESCE(NULLIF(avatar, ''), $1),
                  provider = COALESCE(NULLIF(provider, ''), $2),
-                 role = CASE WHEN $3 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END
+                 role = CASE WHEN $3 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END,
+                 verification_status = CASE
+                   WHEN $3 = 'guide' AND role = 'traveler' AND COALESCE(is_verified, 0) != 1 THEN 'pending'
+                   ELSE verification_status
+                 END
              WHERE id = $4
              RETURNING ${SAFE_USER_RETURNING}`,
             [avatar || "", safeProvider, requestedRole, user.id]
           );
           user = updateRes.rows[0];
+        }
+        if (shouldUpgradeToGuide && Number(user.is_verified) !== 1 && user.verification_status !== "verified") {
+          await createPendingGuideApplicationAndNotify({
+            user,
+            req,
+            skipApplicantEmail: false,
+            experienceNote: `Cadastro social (${safeProvider}) convertido para Guia Parceiro. Aguardando aprovação.`,
+          }).catch(() => undefined);
         }
         const auth_token = signAuthToken(user as { id: number; email: string; role: string });
         setSessionCookie(req, res, auth_token);
@@ -2444,20 +2902,32 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       // If user does not exist, create new user with chosen role
       const userName = (typeof name === "string" && name.trim()) || cleanEmail.split("@")[0];
       const dummyPassword = hashPasscodeScrypt(`oauth_${safeProvider}_${crypto.randomBytes(20).toString("hex")}`);
+      const initialVerificationStatus = requestedRole === "guide" ? "pending" : "none";
       const result = await pool.query(
-        `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${SAFE_USER_RETURNING}`,
-        [userName, cleanEmail, dummyPassword, requestedRole, safeProvider, avatar || ""]
+        `INSERT INTO users (name, email, password, role, provider, avatar, is_verified, verification_status) VALUES ($1, $2, $3, $4, $5, $6, 0, $7) RETURNING ${SAFE_USER_RETURNING}`,
+        [userName, cleanEmail, dummyPassword, requestedRole, safeProvider, avatar || "", initialVerificationStatus]
       );
 
       const newUser = result.rows[0];
       const auth_token = signAuthToken(newUser as { id: number; email: string; role: string });
       setSessionCookie(req, res, auth_token);
+      const appBaseUrl = resolveEmailBaseUrl(req);
       const email_notification = await sendWelcomeEmail({
         userId: newUser.id,
         name: newUser.name,
         email: newUser.email,
         role: newUser.role,
+        isVerified: Number(newUser.is_verified) === 1,
+        appBaseUrl,
       });
+      if (requestedRole === "guide") {
+        await createPendingGuideApplicationAndNotify({
+          user: newUser,
+          req,
+          skipApplicantEmail: true,
+          experienceNote: `Cadastro social (${safeProvider}) realizado como Guia. Aguardando aprovação.`,
+        }).catch(() => undefined);
+      }
 
       res.json({ ...newUser, auth_token, email_notification });
     } catch (error: any) {
@@ -2607,18 +3077,31 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
             `UPDATE users
              SET avatar = COALESCE(NULLIF(avatar, ''), $1),
                  provider = COALESCE(NULLIF(provider, ''), 'facebook'),
-                 role = CASE WHEN $2 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END
+                 role = CASE WHEN $2 = 'guide' AND role = 'traveler' THEN 'guide' ELSE role END,
+                 verification_status = CASE
+                   WHEN $2 = 'guide' AND role = 'traveler' AND COALESCE(is_verified, 0) != 1 THEN 'pending'
+                   ELSE verification_status
+                 END
              WHERE id = $3
              RETURNING ${SAFE_USER_RETURNING}`,
             [fbAvatar, verifiedState.role, connectedUser.id]
           );
           connectedUser = upd.rows[0];
         }
+        if (upgradeRole && Number(connectedUser.is_verified) !== 1 && connectedUser.verification_status !== "verified") {
+          await createPendingGuideApplicationAndNotify({
+            user: connectedUser,
+            req,
+            skipApplicantEmail: false,
+            experienceNote: "Cadastro via Facebook OAuth convertido para Guia. Aguardando aprovação.",
+          }).catch(() => undefined);
+        }
       } else {
         const dummyPassword = hashPasscodeScrypt(`oauth_facebook_${crypto.randomBytes(24).toString("hex")}`);
+        const initialVerificationStatus = verifiedState.role === "guide" ? "pending" : "none";
         const insertRes = await pool.query(
-          `INSERT INTO users (name, email, password, role, provider, avatar) VALUES ($1, $2, $3, $4, 'facebook', $5) RETURNING ${SAFE_USER_RETURNING}`,
-          [fbName, fbEmail, dummyPassword, verifiedState.role, fbAvatar]
+          `INSERT INTO users (name, email, password, role, provider, avatar, is_verified, verification_status) VALUES ($1, $2, $3, $4, 'facebook', $5, 0, $6) RETURNING ${SAFE_USER_RETURNING}`,
+          [fbName, fbEmail, dummyPassword, verifiedState.role, fbAvatar, initialVerificationStatus]
         );
         connectedUser = insertRes.rows[0];
         email_notification = await sendWelcomeEmail({
@@ -2626,7 +3109,17 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           name: connectedUser.name,
           email: connectedUser.email,
           role: connectedUser.role,
+          isVerified: Number(connectedUser.is_verified) === 1,
+          appBaseUrl: resolveEmailBaseUrl(req),
         });
+        if (verifiedState.role === "guide") {
+          await createPendingGuideApplicationAndNotify({
+            user: connectedUser,
+            req,
+            skipApplicantEmail: true,
+            experienceNote: "Cadastro via Facebook OAuth realizado como Guia. Aguardando aprovação.",
+          }).catch(() => undefined);
+        }
       }
 
       const auth_token = signAuthToken(connectedUser as { id: number; email: string; role: string });
@@ -2773,7 +3266,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           : Number(authUser.id);
 
       const guideRes = await pool.query(
-        "SELECT id, name, role, is_verified, pix_key, avatar, cadastur, city FROM users WHERE id = $1",
+        "SELECT id, name, role, is_verified, verification_status, pix_key, avatar, cadastur, city FROM users WHERE id = $1",
         [targetGuideId]
       );
       if (guideRes.rows.length === 0) {
@@ -2782,6 +3275,14 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       const guide = guideRes.rows[0];
       if (guide.role !== "guide" && authUser.role !== "admin") {
         return res.status(403).json({ error: "Sua conta precisa estar configurada como Guia para criar passeios." });
+      }
+      const isGuideApproved = Number(guide.is_verified) === 1 || guide.verification_status === "verified";
+      if (authUser.role !== "admin" && !isGuideApproved) {
+        return res.status(403).json({
+          error: "Seu cadastro como guia ainda aguarda aprovação do administrador para liberar a criação de passeios.",
+          approval_required: true,
+          verification_status: guide.verification_status || "pending",
+        });
       }
 
       const result = await pool.query(
@@ -3521,6 +4022,8 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           const upgradedRes = await pool.query(
             `UPDATE users
              SET role = 'guide',
+                 is_verified = CASE WHEN is_verified = 1 OR verification_status = 'verified' THEN 1 ELSE 0 END,
+                 verification_status = CASE WHEN is_verified = 1 OR verification_status = 'verified' THEN 'verified' ELSE 'pending' END,
                  name = $1,
                  city = $2,
                  phone = COALESCE(NULLIF($3, ''), phone),
@@ -3588,7 +4091,10 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         ]
       );
       const application = insertedApp.rows[0];
-      const email_notification = await sendGuideApplicationEmail(application, "submitted");
+      const email_notification = await sendGuideApplicationEmail(application, "submitted", {
+        userId: createdUser ? Number(createdUser.id) : null,
+        appBaseUrl: resolveEmailBaseUrl(req),
+      });
 
       res.status(201).json({
         success: true,
@@ -3677,11 +4183,214 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           .catch(() => undefined);
       }
 
-      const email_notification = await sendGuideApplicationEmail(updatedApp, "confirmed");
+      const email_notification = await sendGuideApplicationEmail(updatedApp, "confirmed", {
+        userId: verified?.id ?? null,
+        appBaseUrl: resolveEmailBaseUrl(req),
+      });
       res.json({ success: true, application: updatedApp, email_notification });
     } catch (error) {
       console.error("Erro ao confirmar candidatura de guia:", error);
       res.status(500).json({ error: "Erro interno ao confirmar dados do guia parceiro." });
+    }
+  });
+
+  app.get("/api/guide-approval/details", async (req, res) => {
+    try {
+      const token = typeof req.query.token === "string" ? req.query.token : "";
+      const verified = verifyGuideApprovalToken(token);
+      if (!verified) {
+        return res.status(401).json({ error: "Link de aprovação inválido ou expirado." });
+      }
+
+      let application: Record<string, any> | null = null;
+      if (verified.applicationId) {
+        const appRes = await pool.query("SELECT * FROM guide_applications WHERE id = $1 LIMIT 1", [
+          verified.applicationId,
+        ]);
+        application = appRes.rows[0] || null;
+      }
+      if (!application) {
+        const appByEmail = await pool.query(
+          "SELECT * FROM guide_applications WHERE LOWER(email) = $1 ORDER BY id DESC LIMIT 1",
+          [verified.email]
+        );
+        application = appByEmail.rows[0] || null;
+      }
+
+      let userRow: Record<string, any> | null = null;
+      if (verified.userId) {
+        const uRes = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE id = $1 LIMIT 1`, [
+          verified.userId,
+        ]);
+        userRow = uRes.rows[0] || null;
+      }
+      if (!userRow) {
+        const uByEmail = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE LOWER(email) = $1 LIMIT 1`, [
+          verified.email,
+        ]);
+        userRow = uByEmail.rows[0] || null;
+      }
+
+      if (!application && !userRow) {
+        return res.status(404).json({ error: "Cadastro de guia não encontrado na plataforma." });
+      }
+
+      const alreadyApproved = Boolean(
+        (userRow && (Number(userRow.is_verified) === 1 || userRow.verification_status === "verified")) ||
+          (!userRow && application?.status === "approved")
+      );
+      const currentStatus = alreadyApproved
+        ? "approved"
+        : application?.status === "rejected" || userRow?.verification_status === "rejected"
+          ? "rejected"
+          : application?.status || userRow?.verification_status || "pending";
+
+      res.json({
+        application,
+        user: userRow,
+        already_approved: alreadyApproved,
+        current_status: currentStatus,
+      });
+    } catch (error) {
+      console.error("Erro ao consultar dados para aprovação de guia:", error);
+      res.status(500).json({ error: "Erro ao carregar dados do cadastro de guia." });
+    }
+  });
+
+  app.post("/api/guide-approval/decision", async (req, res) => {
+    try {
+      if (!hasValidSameOriginOrCsrfHeader(req)) {
+        return res.status(403).json({ error: "Solicitação de aprovação bloqueada por validação de origem." });
+      }
+      const { token, decision } = req.body || {};
+      const verified = verifyGuideApprovalToken(token);
+      if (!verified) {
+        return res.status(401).json({ error: "Link de aprovação inválido ou expirado." });
+      }
+      if (decision !== "approve" && decision !== "reject") {
+        return res.status(400).json({ error: "Informe uma decisão válida ('approve' ou 'reject')." });
+      }
+
+      let application: Record<string, any> | null = null;
+      if (verified.applicationId) {
+        const appRes = await pool.query("SELECT * FROM guide_applications WHERE id = $1 LIMIT 1", [
+          verified.applicationId,
+        ]);
+        application = appRes.rows[0] || null;
+      }
+      if (!application) {
+        const appByEmail = await pool.query(
+          "SELECT * FROM guide_applications WHERE LOWER(email) = $1 ORDER BY id DESC LIMIT 1",
+          [verified.email]
+        );
+        application = appByEmail.rows[0] || null;
+      }
+
+      let targetUser: Record<string, any> | null = null;
+      if (verified.userId) {
+        const uRes = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE id = $1 LIMIT 1`, [
+          verified.userId,
+        ]);
+        targetUser = uRes.rows[0] || null;
+      }
+      if (!targetUser) {
+        const uByEmail = await pool.query(`SELECT ${SAFE_USER_RETURNING} FROM users WHERE LOWER(email) = $1 LIMIT 1`, [
+          verified.email,
+        ]);
+        targetUser = uByEmail.rows[0] || null;
+      }
+
+      if (!application && !targetUser) {
+        return res.status(404).json({ error: "Cadastro de guia não encontrado." });
+      }
+
+      const nextStatus = decision === "approve" ? "approved" : "rejected";
+      if (application) {
+        const appUpd = await pool.query(
+          `UPDATE guide_applications
+           SET status = $1,
+               confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+           WHERE id = $2
+           RETURNING *`,
+          [nextStatus, application.id]
+        );
+        application = appUpd.rows[0] || application;
+      }
+
+      let updatedUser: Record<string, any> | null = targetUser;
+      if (targetUser && targetUser.role !== "admin") {
+        if (decision === "approve") {
+          const usrUpd = await pool.query(
+            `UPDATE users
+             SET role = CASE WHEN role = 'traveler' THEN 'guide' ELSE role END,
+                 is_verified = 1,
+                 verification_status = 'verified',
+                 city = COALESCE(NULLIF(city, ''), $1),
+                 phone = COALESCE(NULLIF(phone, ''), $2),
+                 pix_key = COALESCE(NULLIF(pix_key, ''), $3),
+                 languages = COALESCE(NULLIF(languages, ''), $4),
+                 specialties = COALESCE(NULLIF(specialties, ''), $5),
+                 bio = COALESCE(NULLIF(bio, ''), $6)
+             WHERE id = $7 AND role != 'admin'
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [
+              application?.city || null,
+              application?.phone || null,
+              application?.pix_key || null,
+              application?.languages || null,
+              application?.specialties || null,
+              application?.experience || null,
+              targetUser.id,
+            ]
+          );
+          updatedUser = usrUpd.rows[0] || updatedUser;
+        } else {
+          const usrUpd = await pool.query(
+            `UPDATE users
+             SET is_verified = 0,
+                 verification_status = 'rejected'
+             WHERE id = $1 AND role != 'admin'
+             RETURNING ${SAFE_USER_RETURNING}`,
+            [targetUser.id]
+          );
+          updatedUser = usrUpd.rows[0] || updatedUser;
+        }
+      }
+
+      const notificationPayload = application || {
+        id: updatedUser?.id || 0,
+        name: updatedUser?.name || "Guia",
+        email: updatedUser?.email || verified.email,
+        phone: updatedUser?.phone || "",
+        city: updatedUser?.city || "",
+        pix_key: updatedUser?.pix_key || "",
+        languages: updatedUser?.languages || "",
+        specialties: updatedUser?.specialties || "",
+        experience: updatedUser?.bio || "",
+      };
+
+      const email_notification = await sendGuideApplicationEmail(
+        notificationPayload,
+        decision === "approve" ? "approved" : "rejected",
+        {
+          userId: updatedUser ? Number(updatedUser.id) : null,
+          appBaseUrl: resolveEmailBaseUrl(req),
+          skipOwnerEmail: true,
+        }
+      ).catch(() => null);
+
+      res.json({
+        success: true,
+        decision,
+        current_status: nextStatus,
+        already_approved: decision === "approve",
+        application,
+        user: updatedUser,
+        email_notification,
+      });
+    } catch (error) {
+      console.error("Erro ao processar decisão de aprovação de guia:", error);
+      res.status(500).json({ error: "Erro interno ao registrar decisão de aprovação do guia." });
     }
   });
 
@@ -3840,7 +4549,9 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           )
           .catch(() => undefined);
       }
-      const email_notification = await sendGuideApplicationEmail(application, "approved");
+      const email_notification = await sendGuideApplicationEmail(application, "approved", {
+        appBaseUrl: resolveEmailBaseUrl(req),
+      });
       res.json({ success: true, application, email_notification });
     } catch (error) {
       console.error("Erro ao aprovar candidatura de guia:", error);
@@ -4546,17 +5257,50 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
   app.post("/api/admin/smtp-settings/test", requireAdmin, async (req, res) => {
     try {
       const { test_email, test_name } = req.body || {};
-      const cfg = await getEffectiveSmtpConfig();
+      const candidates = await getEffectiveSmtpCandidates();
+      const cfg = candidates[0];
 
       if (!cfg.is_enabled) {
         return res.status(400).json({ error: "O envio SMTP está pausado. Ative a opção antes de testar." });
       }
-      if (!cfg.pass) {
+      if (!candidates.some((c) => Boolean(c.pass))) {
         return res.status(400).json({ error: "Configure e salve a senha SMTP antes de testar a conexão." });
       }
 
-      const transporter = createEmailTransporter(cfg);
-      await transporter.verify();
+      let verifiedCfg = cfg;
+      let verifiedPort = cfg.port;
+      let lastVerifyErr: any = null;
+      let verifiedOk = false;
+
+      verifyOuter: for (const candidate of candidates) {
+        if (!candidate.pass) continue;
+        const attempts = getSmtpAttemptPlan(candidate);
+        for (let idx = 0; idx < attempts.length; idx++) {
+          const attempt = attempts[idx];
+          const transporter = createEmailTransporter(candidate, attempt);
+          try {
+            await transporter.verify();
+            verifiedCfg = candidate;
+            verifiedPort = attempt.port;
+            verifiedOk = true;
+            break verifyOuter;
+          } catch (err: any) {
+            lastVerifyErr = err;
+            if (idx + 1 >= attempts.length || !isRetryableSmtpTransportError(err)) {
+              break;
+            }
+          } finally {
+            try {
+              transporter.close();
+            } catch {
+              // Ignore transporter close errors
+            }
+          }
+        }
+      }
+      if (!verifiedOk) {
+        throw lastVerifyErr || new Error("Falha ao verificar conexão SMTP.");
+      }
 
       if (typeof test_email === "string" && test_email.trim()) {
         const cleanTarget = test_email.trim().toLowerCase();
@@ -4564,14 +5308,14 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           return res.status(400).json({ error: "Informe um e-mail de destino válido para o teste." });
         }
         const safeName = escapeHtml(sanitizeHeader(typeof test_name === "string" && test_name.trim() ? test_name : "Administrador"));
-        const safeHost = escapeHtml(cfg.host);
+        const safeHost = escapeHtml(verifiedCfg.host);
         const dispatch = await dispatchTrackedEmail({
           userId: null,
           recipientEmail: cleanTarget,
           recipientName: typeof test_name === "string" && test_name.trim() ? test_name.trim() : "Administrador",
           emailType: "smtp_test",
           subject: "Teste de Configuração SMTP · travelSguide",
-          textBody: `Conexão SMTP validada com sucesso (${cfg.host}:${cfg.port}) para ${cleanTarget}.`,
+          textBody: `Conexão SMTP validada com sucesso (${verifiedCfg.host}:${verifiedPort}) para ${cleanTarget}.`,
           htmlBody: `
             <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e4e4e7; border-radius: 14px; overflow: hidden;">
               <div style="background: #0f172a; color: #fff; padding: 20px 24px;">
@@ -4580,7 +5324,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
               <div style="padding: 24px; color: #18181b; font-size: 14px; line-height: 1.6;">
                 <p>Olá, <strong>${safeName}</strong>!</p>
                 <p>Este e-mail confirma que as configurações SMTP do painel administrativo da <strong>travelSguide</strong> estão funcionando corretamente.</p>
-                <p style="margin: 12px 0; color: #52525b;"><strong>Servidor:</strong> ${safeHost}:${cfg.port}</p>
+                <p style="margin: 12px 0; color: #52525b;"><strong>Servidor:</strong> ${safeHost}:${verifiedPort}</p>
               </div>
             </div>
           `,
@@ -4598,7 +5342,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
 
       res.json({
         success: true,
-        message: `Conexão autenticada com sucesso no servidor ${cfg.host}:${cfg.port}!`,
+        message: `Conexão autenticada com sucesso no servidor ${verifiedCfg.host}:${verifiedPort}!`,
       });
     } catch (error: any) {
       console.error("Erro ao testar conexão SMTP:", error?.message || error);

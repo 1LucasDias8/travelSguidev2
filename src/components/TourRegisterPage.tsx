@@ -43,6 +43,7 @@ interface RegisterPageUser {
   email: string;
   role: 'traveler' | 'guide' | 'admin';
   is_verified?: number;
+  verification_status?: 'none' | 'pending' | 'verified' | 'rejected';
   avatar?: string;
 }
 
@@ -185,6 +186,8 @@ export function TourRegisterPage({ user, authToken, onUserUpdated, mode = 'creat
   const [initialLoading, setInitialLoading] = useState(isEditing);
   const [saving, setSaving] = useState(false);
   const [becomingGuide, setBecomingGuide] = useState(false);
+  const [checkingApproval, setCheckingApproval] = useState(false);
+  const [approvalCheckMsg, setApprovalCheckMsg] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -762,6 +765,42 @@ export function TourRegisterPage({ user, authToken, onUserUpdated, mode = 'creat
     }
   };
 
+  const handleCheckApprovalStatus = async () => {
+    setCheckingApproval(true);
+    setApprovalCheckMsg('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) {
+        setApprovalCheckMsg('Não foi possível consultar o status agora. Faça login novamente se necessário.');
+        return;
+      }
+      const data = await res.json();
+      if (data?.user) {
+        onUserUpdated?.(data.user, data.auth_token);
+        const nowApproved = Number(data.user.is_verified) === 1 || data.user.verification_status === 'verified';
+        if (!nowApproved) {
+          setApprovalCheckMsg(
+            data.user.verification_status === 'rejected'
+              ? 'Seu cadastro de guia não foi aprovado no momento.'
+              : 'Seu cadastro ainda está aguardando a aprovação do administrador pelo e-mail enviado.'
+          );
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      setApprovalCheckMsg('Erro de conexão ao verificar aprovação.');
+    } finally {
+      setCheckingApproval(false);
+    }
+  };
+
   // Access guard for non-guides
   if (!user || user.role !== 'guide') {
     const redirectTarget = isEditing && id ? `/editar-passeio/${id}` : '/cadastrar-passeio';
@@ -835,6 +874,74 @@ export function TourRegisterPage({ user, authToken, onUserUpdated, mode = 'creat
               </Link>
             </>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  const isGuideApproved = Boolean(
+    user.role === 'guide' && (Number(user.is_verified) === 1 || user.verification_status === 'verified')
+  );
+
+  if (!isEditing && user.role === 'guide' && !isGuideApproved) {
+    const isRejected = user.verification_status === 'rejected';
+    return (
+      <div className="max-w-lg mx-auto px-4 py-20 text-center space-y-6">
+        <div
+          className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto border ${
+            isRejected
+              ? 'bg-red-50 text-red-600 border-red-100'
+              : 'bg-amber-50 text-amber-600 border-amber-200'
+          }`}
+        >
+          {isRejected ? <AlertCircle className="w-8 h-8" /> : <Clock className="w-8 h-8" />}
+        </div>
+        <div className="space-y-2">
+          <span
+            className={`inline-block px-3 py-1 rounded-lg text-xs font-bold border ${
+              isRejected
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}
+          >
+            {isRejected ? 'Cadastro Não Aprovado' : 'Aguardando Aprovação do Administrador'}
+          </span>
+          <h1 className="text-2xl font-bold text-zinc-900">Criação de Passeios Bloqueada</h1>
+          <p className="text-sm text-zinc-600 leading-relaxed">
+            {isRejected
+              ? 'Seu cadastro como guia não foi aprovado para publicação de passeios. Revise seus dados ou entre em contato com a equipe.'
+              : 'O cadastro de novos passeios só é liberado após a aprovação do seu perfil de guia feita pelo administrador através do botão enviado no e-mail com os seus dados.'}
+          </p>
+        </div>
+
+        {approvalCheckMsg && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+            {approvalCheckMsg}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-3">
+          <button
+            type="button"
+            onClick={handleCheckApprovalStatus}
+            disabled={checkingApproval}
+            className="w-full px-6 py-3.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold rounded-xl text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {checkingApproval ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+            <span>{checkingApproval ? 'Verificando Status...' : 'Verificar se Já Fui Aprovado'}</span>
+          </button>
+          <Link
+            to="/my-tours"
+            className="w-full px-6 py-3 border border-zinc-200 hover:bg-zinc-50 text-zinc-800 font-semibold rounded-xl text-sm transition-colors"
+          >
+            Ir para Painel do Guia
+          </Link>
+          <Link
+            to="/register-guide"
+            className="w-full px-6 py-3 border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-semibold rounded-xl text-sm transition-colors"
+          >
+            Enviar / Atualizar Dados de Guia Parceiro
+          </Link>
         </div>
       </div>
     );

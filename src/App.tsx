@@ -85,6 +85,9 @@ interface User {
   specialties?: string;
 }
 
+const isApprovedGuide = (u?: { role?: string; is_verified?: number; verification_status?: string } | null) =>
+  Boolean(u && u.role === 'guide' && (Number(u.is_verified) === 1 || u.verification_status === 'verified'));
+
 interface Tour {
   id: number;
   title: string;
@@ -787,12 +790,22 @@ const Navbar = ({
                       <Compass className="w-4 h-4 text-blue-600" />
                       {t('my_tours')}
                     </Link>
-                    <Link 
-                      to="/cadastrar-passeio" 
-                      className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-all shadow-xs flex items-center gap-1 active:scale-95 whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Cadastrar Passeio
-                    </Link>
+                    {isApprovedGuide(user) ? (
+                      <Link 
+                        to="/cadastrar-passeio" 
+                        className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-all shadow-xs flex items-center gap-1 active:scale-95 whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Cadastrar Passeio
+                      </Link>
+                    ) : (
+                      <Link
+                        to="/my-tours"
+                        className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1 rounded-full text-xs font-semibold transition-colors flex items-center gap-1 whitespace-nowrap"
+                        title="Cadastro de passeios liberado após aprovação do administrador"
+                      >
+                        <Clock className="w-3.5 h-3.5 text-amber-600" /> Aguardando Aprovação
+                      </Link>
+                    )}
                   </div>
                 )}
                 {user.role === 'traveler' && (
@@ -992,13 +1005,23 @@ const Navbar = ({
                       <Link to="/my-tours" className="block text-zinc-700 font-bold" onClick={() => setIsOpen(false)}>
                         {t('my_tours')}
                       </Link>
-                      <Link 
-                        to="/cadastrar-passeio" 
-                        className="flex items-center justify-center gap-2 bg-blue-600 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-xs" 
-                        onClick={() => setIsOpen(false)}
-                      >
-                        <Plus className="w-4 h-4" /> Cadastrar Novo Passeio
-                      </Link>
+                      {isApprovedGuide(user) ? (
+                        <Link 
+                          to="/cadastrar-passeio" 
+                          className="flex items-center justify-center gap-2 bg-blue-600 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-xs" 
+                          onClick={() => setIsOpen(false)}
+                        >
+                          <Plus className="w-4 h-4" /> Cadastrar Novo Passeio
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/my-tours"
+                          className="flex items-center justify-center gap-2 bg-amber-50 border border-amber-200 text-amber-800 font-semibold py-2.5 px-4 rounded-xl text-xs"
+                          onClick={() => setIsOpen(false)}
+                        >
+                          <Clock className="w-4 h-4 text-amber-600" /> Aguardando Aprovação do Guia
+                        </Link>
+                      )}
                     </div>
                   )}
                   {user.role === 'traveler' && (
@@ -1593,21 +1616,29 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
                 }`}>
                   {isConfirmed ? 'Confirmação Concluída' : 'Cadastro Registrado #' + app.id}
                 </span>
-                {submissionState.accountCreated && (
-                  <span className="px-2.5 py-0.5 rounded-lg text-xs font-bold bg-zinc-100 text-zinc-700 border border-zinc-200">
-                    Conta de Guia Ativa
-                  </span>
-                )}
+                <span className="px-2.5 py-0.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-amber-600" /> Aguardando Aprovação
+                </span>
               </div>
               <h2 className="text-2xl sm:text-3xl font-bold text-zinc-900">
                 {isConfirmed
-                  ? 'Dados Confirmados e E-mail Enviado!'
-                  : `Cadastro Concluído, ${app.name.split(' ')[0]}!`}
+                  ? 'Dados Confirmados e Enviados para Aprovação!'
+                  : `Cadastro Enviado para Aprovação, ${app.name.split(' ')[0]}!`}
               </h2>
               <p className="text-sm text-zinc-600">
                 {isConfirmed
-                  ? 'Sua confirmação final foi registrada e um e-mail com todos os dados preenchidos nesta página foi enviado.'
-                  : 'Seus dados foram salvos e o e-mail inicial do cadastro já foi disparado. Revise as informações abaixo e clique no botão para enviar a confirmação final.'}
+                  ? 'Sua confirmação foi registrada e encaminhada com o botão de aprovação para o administrador liberar a criação de passeios.'
+                  : 'Seus dados foram salvos e enviados por e-mail com o botão de aprovação do administrador. O cadastro de passeios será liberado após a aprovação.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm flex items-start gap-2.5">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Liberação para criar passeios mediante aprovação</p>
+              <p className="opacity-90">
+                Somente após o administrador aprovar seus dados pelo botão enviado no e-mail é que a criação de novos passeios será liberada no seu Painel do Guia.
               </p>
             </div>
           </div>
@@ -1772,16 +1803,10 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
             {submissionState.accountCreated && (
               <div className="flex flex-col sm:flex-row gap-3">
                 <Link
-                  to="/cadastrar-passeio"
-                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all shadow-md"
-                >
-                  Cadastrar Primeiro Passeio
-                </Link>
-                <Link
                   to="/my-tours"
                   className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-bold text-center transition-all shadow-md"
                 >
-                  Ir para Área do Guia
+                  Acompanhar Aprovação no Painel do Guia
                 </Link>
               </div>
             )}
@@ -2118,7 +2143,15 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
           </div>
 
           <div className="flex flex-col gap-3 pt-2">
-            {isGuide && (
+            {isGuide && !isApprovedGuide(registeredResult.user) && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Aguardando aprovação:</strong> enviamos seus dados com o botão de aprovação para o administrador. A criação de passeios será liberada assim que seu cadastro for aprovado.
+                </span>
+              </div>
+            )}
+            {isGuide && isApprovedGuide(registeredResult.user) && (
               <button
                 type="button"
                 onClick={() => navigate('/cadastrar-passeio')}
@@ -3259,12 +3292,21 @@ const GuideProfile = ({
         {/* Quick action for guide or tourist */}
         {isOwnerGuide ? (
           <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto self-stretch md:self-center">
-            <button
-              onClick={() => navigate('/cadastrar-passeio')}
-              className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm px-6 py-3.5 rounded-2xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-4 h-4 stroke-[2.5]" /> Cadastrar Novo Passeio
-            </button>
+            {isApprovedGuide(user) ? (
+              <button
+                onClick={() => navigate('/cadastrar-passeio')}
+                className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm px-6 py-3.5 rounded-2xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4 stroke-[2.5]" /> Cadastrar Novo Passeio
+              </button>
+            ) : (
+              <Link
+                to="/my-tours"
+                className="bg-amber-50 border border-amber-200 text-amber-800 font-bold text-xs px-4 py-3.5 rounded-2xl flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Clock className="w-4 h-4 text-amber-600" /> Aguardando Aprovação para Passeios
+              </Link>
+            )}
             <Link
               to="/my-tours"
               className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-bold text-sm px-5 py-3.5 rounded-2xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
@@ -3301,7 +3343,7 @@ const GuideProfile = ({
           </p>
         </div>
 
-        {isOwnerGuide && (
+        {isOwnerGuide && isApprovedGuide(user) && (
           <button
             onClick={() => navigate('/cadastrar-passeio')}
             className="bg-blue-50 text-blue-700 hover:bg-blue-100 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer"
@@ -3460,7 +3502,7 @@ const GuideProfile = ({
         <div className="text-center py-16 bg-zinc-50 rounded-3xl border-2 border-dashed border-zinc-200 space-y-4">
           <MapPin className="w-12 h-12 text-zinc-300 mx-auto" />
           <p className="text-zinc-500 font-medium">Nenhum passeio cadastrado por este guia no momento.</p>
-          {isOwnerGuide && (
+          {isOwnerGuide && isApprovedGuide(user) && (
             <button
               onClick={() => navigate('/cadastrar-passeio')}
               className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-bold text-sm hover:bg-blue-700 transition-all cursor-pointer"
@@ -5140,6 +5182,9 @@ const MyTours = ({
   const [loadingBookings, setLoadingBookings] = useState(true);
   const [loadingReviews, setLoadingReviews] = useState(true);
   const [verificationStatus, setVerificationStatus] = useState(user.verification_status);
+  const [isVerifiedFlag, setIsVerifiedFlag] = useState(Number(user.is_verified || 0));
+  const [refreshingApproval, setRefreshingApproval] = useState(false);
+  const [approvalStatusMsg, setApprovalStatusMsg] = useState<string | null>(null);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [deletingTour, setDeletingTour] = useState<Tour | null>(null);
   const [managingPhotosTour, setManagingPhotosTour] = useState<Tour | null>(null);
@@ -5222,10 +5267,54 @@ const MyTours = ({
           setProfileSpecialties(data.specialties || '');
           setProfileBio(data.bio || '');
           setVerificationStatus(data.verification_status);
+          setIsVerifiedFlag(Number(data.is_verified || 0));
+          if (
+            Number(data.is_verified || 0) !== Number(user.is_verified || 0) ||
+            data.verification_status !== user.verification_status
+          ) {
+            onUserUpdated?.(data as User);
+          }
         }
       })
       .catch(() => {});
-  }, [user.id]);
+  }, [user.id, user.is_verified, user.verification_status, onUserUpdated]);
+
+  const handleRefreshApprovalStatus = async () => {
+    setRefreshingApproval(true);
+    setApprovalStatusMsg(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.user) {
+          setVerificationStatus(data.user.verification_status);
+          setIsVerifiedFlag(Number(data.user.is_verified || 0));
+          onUserUpdated?.(data.user as User, data.auth_token);
+          const approved = Number(data.user.is_verified) === 1 || data.user.verification_status === 'verified';
+          setApprovalStatusMsg(
+            approved
+              ? 'Cadastro aprovado! A criação de novos passeios foi liberada.'
+              : data.user.verification_status === 'rejected'
+                ? 'Cadastro marcado como não aprovado pelo administrador.'
+                : 'Seu cadastro ainda aguarda a aprovação pelo botão enviado no e-mail do administrador.'
+          );
+          return;
+        }
+      }
+      fetchGuideUserData();
+    } catch {
+      setApprovalStatusMsg('Erro ao consultar o status de aprovação.');
+    } finally {
+      setRefreshingApproval(false);
+    }
+  };
 
   useEffect(() => {
     fetchTours();
@@ -5388,6 +5477,12 @@ const MyTours = ({
     return { label: 'Aguardando Validação Pix', tone: 'text-amber-800 bg-amber-50 border-amber-200' };
   };
 
+  const isGuideApproved =
+    Number(isVerifiedFlag) === 1 ||
+    Number(user.is_verified || 0) === 1 ||
+    verificationStatus === 'verified' ||
+    user.verification_status === 'verified';
+
   return (
     <div className="bg-zinc-50/70 min-h-screen pb-20">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 space-y-8">
@@ -5413,32 +5508,70 @@ const MyTours = ({
               <ExternalLink className="w-3.5 h-3.5 text-zinc-500" /> Perfil Público
             </Link>
 
-            {verificationStatus === 'verified' ? (
+            {isGuideApproved ? (
               <span className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Guia Verificado
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Guia Aprovado
               </span>
-            ) : verificationStatus === 'pending' ? (
-              <span className="px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap">
-                <Clock className="w-4 h-4 text-amber-600" /> Verificação em Análise
+            ) : verificationStatus === 'rejected' ? (
+              <span className="px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap">
+                <AlertCircle className="w-4 h-4 text-red-600" /> Cadastro Não Aprovado
               </span>
             ) : (
-              <button 
-                onClick={() => setShowVerifyModal(true)}
-                className="px-4 py-2.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                title="Envie seus documentos para receber mais reservas"
-              >
-                <Award className="w-4 h-4 text-blue-600" /> Solicitar Selo Verificado
-              </button>
+              <span className="px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap">
+                <Clock className="w-4 h-4 text-amber-600" /> Aguardando Aprovação
+              </span>
             )}
 
-            <button 
-              onClick={() => navigate('/cadastrar-passeio')}
-              className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Cadastrar Novo Passeio
-            </button>
+            {isGuideApproved ? (
+              <button 
+                onClick={() => navigate('/cadastrar-passeio')}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Cadastrar Novo Passeio
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                title="A criação de passeios será liberada após aprovação do administrador"
+                className="bg-zinc-200 text-zinc-500 px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 whitespace-nowrap cursor-not-allowed"
+              >
+                <Lock className="w-4 h-4" /> Passeios Bloqueados
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Pending Approval Banner */}
+        {!isGuideApproved && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs sm:text-sm text-amber-950">
+                <p className="font-bold">
+                  {verificationStatus === 'rejected'
+                    ? 'Cadastro de guia não aprovado para criar passeios'
+                    : 'Seu cadastro de guia aguarda aprovação para liberar a criação de passeios'}
+                </p>
+                <p className="text-amber-900/90 leading-relaxed">
+                  Os seus dados foram encaminhados com o botão de aprovação para o administrador. Assim que aprovado, o botão <strong>Cadastrar Novo Passeio</strong> será liberado aqui automaticamente.
+                </p>
+                {approvalStatusMsg && (
+                  <p className="font-semibold text-amber-950 pt-1">{approvalStatusMsg}</p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefreshApprovalStatus}
+              disabled={refreshingApproval}
+              className="px-4 py-2.5 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer self-start sm:self-center inline-flex items-center gap-1.5"
+            >
+              {refreshingApproval ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+              <span>{refreshingApproval ? 'Verificando...' : 'Atualizar Status da Aprovação'}</span>
+            </button>
+          </div>
+        )}
 
         {/* Incomplete Guide Profile Alert */}
         {missingProfileFields.length > 0 && activeSection !== 'profile' && (
@@ -5563,21 +5696,43 @@ const MyTours = ({
 
             {tours.length === 0 ? (
               <div className="text-center py-20 px-6 bg-white rounded-2xl border border-dashed border-zinc-300 max-w-3xl mx-auto space-y-5">
-                <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto border border-blue-100">
-                  <Compass className="w-8 h-8" />
+                <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto border ${
+                  isGuideApproved
+                    ? 'bg-blue-50 text-blue-600 border-blue-100'
+                    : 'bg-amber-50 text-amber-600 border-amber-200'
+                }`}>
+                  {isGuideApproved ? <Compass className="w-8 h-8" /> : <Clock className="w-8 h-8" />}
                 </div>
                 <div className="space-y-2 max-w-md mx-auto">
-                  <h3 className="text-xl font-bold text-zinc-900">Você ainda não tem passeios cadastrados</h3>
+                  <h3 className="text-xl font-bold text-zinc-900">
+                    {isGuideApproved
+                      ? 'Você ainda não tem passeios cadastrados'
+                      : 'Aguardando aprovação do cadastro de guia'}
+                  </h3>
                   <p className="text-zinc-500 text-sm leading-relaxed">
-                    Crie seu primeiro roteiro turístico com categoria, horários, etapas, fotos do local e rota no mapa.
+                    {isGuideApproved
+                      ? 'Crie seu primeiro roteiro turístico com categoria, horários, etapas, fotos do local e rota no mapa.'
+                      : 'Assim que o administrador aprovar seu cadastro pelo botão enviado no e-mail, você poderá criar e publicar seus passeios aqui.'}
                   </p>
                 </div>
-                <button 
-                  onClick={() => navigate('/cadastrar-passeio')}
-                  className="bg-blue-600 text-white px-6 py-3 rounded-xl font-bold text-sm hover:bg-blue-700 transition-colors inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Cadastrar Meu Primeiro Passeio
-                </button>
+                {isGuideApproved ? (
+                  <button 
+                    onClick={() => navigate('/cadastrar-passeio')}
+                    className="bg-blue-600 text-white px-6 py-3 rounded-xl font-bold text-sm hover:bg-blue-700 transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Cadastrar Meu Primeiro Passeio
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRefreshApprovalStatus}
+                    disabled={refreshingApproval}
+                    className="bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-white px-6 py-3 rounded-xl font-bold text-sm transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {refreshingApproval ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                    <span>Verificar Aprovação</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -6632,6 +6787,281 @@ const GuideAreaGuard = ({
   );
 };
 
+const GuideApprovalPage = ({
+  currentUser,
+  onUserApproved,
+}: {
+  currentUser?: User | null;
+  onUserApproved?: (updatedUser: User) => void;
+}) => {
+  const location = useLocation();
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [details, setDetails] = useState<{
+    application: Record<string, any> | null;
+    user: Record<string, any> | null;
+    already_approved: boolean;
+    current_status: string;
+  } | null>(null);
+  const [decisionBanner, setDecisionBanner] = useState<{ type: 'approved' | 'rejected'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!token) {
+      setErrorMsg('Link de aprovação ausente ou inválido.');
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    setErrorMsg(null);
+    fetch(`/api/guide-approval/details?token=${encodeURIComponent(token)}`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (!res.ok) {
+          setErrorMsg(data.error || 'Não foi possível validar o link de aprovação.');
+          return;
+        }
+        setDetails(data);
+      })
+      .catch(() => {
+        if (active) setErrorMsg('Erro de conexão ao consultar os dados do guia.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const handleDecision = async (decision: 'approve' | 'reject') => {
+    if (!token) return;
+    setSubmitting(decision);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/guide-approval/decision', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ token, decision }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Erro ao registrar decisão.');
+        return;
+      }
+      setDetails({
+        application: data.application || details?.application || null,
+        user: data.user || details?.user || null,
+        already_approved: decision === 'approve',
+        current_status: data.current_status || (decision === 'approve' ? 'approved' : 'rejected'),
+      });
+      setDecisionBanner({
+        type: decision === 'approve' ? 'approved' : 'rejected',
+        message:
+          decision === 'approve'
+            ? 'Cadastro de guia aprovado! A criação de novos passeios já foi liberada para esta conta.'
+            : 'Cadastro marcado como não aprovado. A criação de passeios permanece bloqueada.',
+      });
+      if (data.user && currentUser && Number(data.user.id) === Number(currentUser.id)) {
+        onUserApproved?.(data.user as User);
+      }
+    } catch {
+      setErrorMsg('Erro de conexão ao confirmar aprovação.');
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
+        <Loader2 className="w-8 h-8 animate-spin text-blue-600 mx-auto" />
+        <p className="text-sm font-medium text-zinc-600">Carregando dados do cadastro de guia...</p>
+      </div>
+    );
+  }
+
+  if (errorMsg && !details) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-20 text-center space-y-5">
+        <div className="w-16 h-16 bg-red-50 text-red-600 rounded-2xl flex items-center justify-center mx-auto border border-red-100">
+          <AlertCircle className="w-8 h-8" />
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-2xl font-bold text-zinc-900">Link de Aprovação Indisponível</h2>
+          <p className="text-sm text-zinc-600">{errorMsg}</p>
+        </div>
+        <Link
+          to="/"
+          className="inline-block bg-zinc-900 text-white px-6 py-3 rounded-xl font-bold text-sm hover:bg-zinc-800 transition-colors"
+        >
+          Voltar ao Início
+        </Link>
+      </div>
+    );
+  }
+
+  const appData = details?.application;
+  const userData = details?.user;
+  const displayName = appData?.name || userData?.name || 'Guia Candidato';
+  const displayEmail = appData?.email || userData?.email || '-';
+  const displayPhone = appData?.phone || userData?.phone || 'Não informado';
+  const displayCity = appData?.city || userData?.city || 'Não informada';
+  const displayPix = appData?.pix_key || userData?.pix_key || 'Não informada';
+  const displayLanguages = appData?.languages || userData?.languages || 'Não informado';
+  const displaySpecialties = appData?.specialties || userData?.specialties || 'Não informado';
+  const displayExperience = appData?.experience || userData?.bio || 'Não informada';
+  const isApprovedNow = Boolean(details?.already_approved || details?.current_status === 'approved');
+  const isRejectedNow = details?.current_status === 'rejected';
+
+  return (
+    <div className="max-w-3xl mx-auto px-4 py-14 sm:py-16">
+      <div className="bg-white p-7 sm:p-10 rounded-3xl shadow-xl border border-zinc-100 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-zinc-100 pb-6">
+          <div
+            className={`w-16 h-16 rounded-2xl flex items-center justify-center shrink-0 ${
+              isApprovedNow
+                ? 'bg-emerald-100 text-emerald-600'
+                : isRejectedNow
+                  ? 'bg-red-50 text-red-600'
+                  : 'bg-blue-50 text-blue-600'
+            }`}
+          >
+            {isApprovedNow ? <ShieldCheck className="w-8 h-8" /> : isRejectedNow ? <AlertCircle className="w-8 h-8" /> : <Award className="w-8 h-8" />}
+          </div>
+          <div className="space-y-1">
+            <span
+              className={`inline-block px-2.5 py-0.5 rounded-lg text-xs font-bold border ${
+                isApprovedNow
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : isRejectedNow
+                    ? 'bg-red-50 text-red-700 border-red-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {isApprovedNow
+                ? 'Guia Aprovado · Passeios Liberados'
+                : isRejectedNow
+                  ? 'Cadastro Recusado'
+                  : 'Aguardando Sua Aprovação'}
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-bold text-zinc-900">
+              Aprovação de Cadastro de Guia
+            </h1>
+            <p className="text-sm text-zinc-600">
+              Confira os dados enviados e clique no botão abaixo para aprovar o guia e liberar a criação de novos passeios.
+            </p>
+          </div>
+        </div>
+
+        {decisionBanner && (
+          <div
+            className={`p-4 rounded-2xl border text-sm font-medium flex items-start gap-2.5 ${
+              decisionBanner.type === 'approved'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            {decisionBanner.type === 'approved' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            )}
+            <span>{decisionBanner.message}</span>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm bg-zinc-50 p-5 rounded-2xl border border-zinc-200">
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Nome Completo</span>
+            <span className="font-semibold text-zinc-900">{displayName}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">E-mail</span>
+            <span className="font-medium text-zinc-800">{displayEmail}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Telefone / WhatsApp</span>
+            <span className="font-medium text-zinc-800">{displayPhone}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Cidade de Atuação</span>
+            <span className="font-semibold text-zinc-900">{displayCity}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Chave Pix</span>
+            <span className="font-mono text-xs text-zinc-800">{displayPix}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Idiomas</span>
+            <span className="font-medium text-zinc-800">{displayLanguages}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80 sm:col-span-2">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400">Especialidades</span>
+            <span className="font-medium text-zinc-800">{displaySpecialties}</span>
+          </div>
+          <div className="bg-white p-3 rounded-xl border border-zinc-200/80 sm:col-span-2">
+            <span className="block text-[11px] font-bold uppercase text-zinc-400 mb-1">Experiência / Apresentação</span>
+            <p className="text-zinc-700 whitespace-pre-line">{displayExperience}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-3 pt-2">
+          {!isApprovedNow && (
+            <button
+              type="button"
+              onClick={() => handleDecision('approve')}
+              disabled={submitting !== null}
+              className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-6 py-4 rounded-2xl font-bold text-sm sm:text-base transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {submitting === 'approve' ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-5 h-5" />
+              )}
+              <span>
+                {submitting === 'approve'
+                  ? 'Aprovando e Liberando...'
+                  : 'Aprovar Cadastro de Guia e Liberar Passeios'}
+              </span>
+            </button>
+          )}
+          {!isRejectedNow && !isApprovedNow && (
+            <button
+              type="button"
+              onClick={() => handleDecision('reject')}
+              disabled={submitting !== null}
+              className="px-6 py-4 rounded-2xl border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-60 font-bold text-sm transition-all cursor-pointer"
+            >
+              {submitting === 'reject' ? 'Recusando...' : 'Recusar Cadastro'}
+            </button>
+          )}
+          <Link
+            to="/"
+            className="px-6 py-4 rounded-2xl border border-zinc-200 text-zinc-700 hover:bg-zinc-50 font-semibold text-sm text-center transition-all"
+          >
+            Voltar ao Início
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // --- Main App ---
 
 function MainApp() {
@@ -6878,6 +7308,7 @@ function MainApp() {
           <Route path="/login" element={<Login onLogin={handleLogin} />} />
           <Route path="/register" element={<Register onLogin={handleLogin} />} />
           <Route path="/register-guide" element={<RegisterGuide onLogin={handleLogin} />} />
+          <Route path="/aprovar-guia" element={<GuideApprovalPage currentUser={user} onUserApproved={(u) => handleLogin(u)} />} />
           <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="create" />} />
           <Route path="/editar-passeio/:id" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="edit" />} />
           <Route path="/my-tours" element={
