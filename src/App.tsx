@@ -829,6 +829,13 @@ const Navbar = ({
                     >
                       <Plus className="w-3.5 h-3.5" /> Cadastrar Passeio
                     </Link>
+                    <Link
+                      to="/register?role=admin"
+                      className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-200 px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap"
+                      title="Cadastrar nova conta administrativa"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-zinc-700" /> Novo Admin
+                    </Link>
                   </div>
                 )}
                 <div className="flex items-center gap-3 pl-2 border-l border-zinc-200">
@@ -1066,6 +1073,13 @@ const Navbar = ({
                         onClick={() => setIsOpen(false)}
                       >
                         <Plus className="w-4 h-4" /> Cadastrar Novo Passeio
+                      </Link>
+                      <Link
+                        to="/register?role=admin"
+                        className="flex items-center justify-center gap-2 bg-zinc-100 text-zinc-800 border border-zinc-200 font-bold py-2.5 px-4 rounded-xl text-sm"
+                        onClick={() => setIsOpen(false)}
+                      >
+                        <ShieldCheck className="w-4 h-4 text-zinc-700" /> Cadastrar Novo Admin
                       </Link>
                     </div>
                   )}
@@ -1510,7 +1524,16 @@ const Login = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) =
           </button>
         </form>
 
-        {role !== 'admin' && (
+        {role === 'admin' ? (
+          <div className="mt-8 text-center pt-5 border-t border-zinc-100">
+            <p className="text-zinc-500 text-sm">
+              Precisa criar ou vincular uma conta Admin?{' '}
+              <Link to="/register?role=admin" className="text-zinc-900 font-bold hover:underline">
+                Cadastrar Administrador
+              </Link>
+            </p>
+          </div>
+        ) : (
           <div className="mt-8 text-center space-y-5">
             <p className="text-zinc-500 text-sm">
               Não tem conta?{' '}
@@ -2113,30 +2136,70 @@ const RegisterGuide = ({ onLogin }: { onLogin?: (user: User, token?: string) => 
   );
 };
 
-const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }) => {
+const Register = ({
+  onLogin,
+  currentUser,
+  authToken,
+}: {
+  onLogin: (user: User, token?: string) => void;
+  currentUser?: User | null;
+  authToken?: string | null;
+}) => {
   const routerLocation = useLocation();
   const searchParams = new URLSearchParams(routerLocation.search);
-  const queryRole = searchParams.get('role') === 'guide' ? 'guide' : 'traveler';
+  const rawRole = searchParams.get('role');
+  const queryRole: 'traveler' | 'guide' | 'admin' =
+    rawRole === 'admin' ? 'admin' : rawRole === 'guide' ? 'guide' : 'traveler';
   const safeRedirect = getSafeInternalRedirect(searchParams.get('redirect'));
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'traveler' | 'guide'>(queryRole);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [accessPasscode, setAccessPasscode] = useState('');
+  const [confirmAccessPasscode, setConfirmAccessPasscode] = useState('');
+  const [role, setRole] = useState<'traveler' | 'guide' | 'admin'>(queryRole);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [gateStatus, setGateStatus] = useState<{
+    loading: boolean;
+    has_passcode: boolean;
+    source: 'env' | 'database' | 'unclaimed';
+  }>({ loading: false, has_passcode: true, source: 'env' });
   const [registeredResult, setRegisteredResult] = useState<{
     user: User;
     emailNotification?: EmailNotificationInfo;
+    createdByActiveAdmin?: boolean;
   } | null>(null);
   const [socialModalProvider, setSocialModalProvider] = useState<'google' | 'apple' | 'facebook' | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (queryRole === 'guide') {
-      setRole('guide');
-    }
+    setRole(queryRole);
+    setErrorMsg(null);
   }, [queryRole]);
+
+  useEffect(() => {
+    if (role !== 'admin') return;
+    let active = true;
+    setGateStatus((prev) => ({ ...prev, loading: true }));
+    fetch('/api/admin/access-gate/status', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setGateStatus({
+          loading: false,
+          has_passcode: Boolean(data.has_passcode),
+          source: data.source || 'env',
+        });
+      })
+      .catch(() => {
+        if (active) setGateStatus((prev) => ({ ...prev, loading: false }));
+      });
+    return () => {
+      active = false;
+    };
+  }, [role]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2145,6 +2208,129 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
       setErrorMsg('A senha deve ter pelo menos 6 caracteres.');
       return;
     }
+
+    if (role === 'admin') {
+      if (password !== confirmPassword) {
+        setErrorMsg('As senhas informadas para a conta administrativa não coincidem.');
+        return;
+      }
+      setLoading(true);
+      try {
+        if (currentUser?.role === 'admin') {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          };
+          if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+          const res = await fetch('/api/admin/users', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({
+              name,
+              email,
+              password,
+              role: 'admin',
+              is_verified: 1,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setErrorMsg(data.error || 'Erro ao cadastrar novo administrador.');
+            return;
+          }
+          setRegisteredResult({
+            user: data.user as User,
+            createdByActiveAdmin: true,
+          });
+          return;
+        }
+
+        if (!gateStatus.has_passcode) {
+          if (accessPasscode.length < 4) {
+            setErrorMsg('A senha de acesso administrativo deve ter pelo menos 4 caracteres.');
+            return;
+          }
+          if (accessPasscode !== confirmAccessPasscode) {
+            setErrorMsg('As senhas de acesso administrativo não coincidem.');
+            return;
+          }
+          const setupRes = await fetch('/api/admin/access-gate/setup', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+              passcode: accessPasscode,
+              confirm_passcode: confirmAccessPasscode,
+              admin_name: name,
+              admin_email: email,
+              admin_password: password,
+            }),
+          });
+          const setupData = await setupRes.json().catch(() => ({}));
+          if (!setupRes.ok || !setupData.admin_user) {
+            setErrorMsg(setupData.error || 'Não foi possível concluir o cadastro administrativo.');
+            return;
+          }
+          onLogin(setupData.admin_user as User, setupData.auth_token);
+          setRegisteredResult({ user: setupData.admin_user as User });
+          return;
+        }
+
+        if (!accessPasscode) {
+          setErrorMsg('Informe o código de acesso administrativo para liberar o cadastro.');
+          return;
+        }
+
+        const verifyRes = await fetch('/api/admin/access-gate/verify', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ passcode: accessPasscode }),
+        });
+        const verifyData = await verifyRes.json().catch(() => ({}));
+        if (!verifyRes.ok || !verifyData.gate_token) {
+          setErrorMsg(verifyData.error || 'Código de acesso administrativo incorreto.');
+          return;
+        }
+
+        const claimRes = await fetch('/api/admin/claim-account', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-Admin-Gate-Token': verifyData.gate_token,
+          },
+          body: JSON.stringify({
+            name,
+            email,
+            password,
+            confirm_password: confirmPassword,
+          }),
+        });
+        const claimData = await claimRes.json().catch(() => ({}));
+        if (!claimRes.ok || !claimData.user) {
+          setErrorMsg(claimData.error || 'Erro ao cadastrar conta de administrador.');
+          return;
+        }
+        onLogin(claimData.user as User, claimData.auth_token);
+        setRegisteredResult({ user: claimData.user as User });
+      } catch (err) {
+        console.error(err);
+        setErrorMsg('Erro de conexão ao cadastrar administrador.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch('/api/register', {
@@ -2188,58 +2374,73 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
 
   if (registeredResult) {
     const notif = registeredResult.emailNotification;
+    const isAdmin = registeredResult.user.role === 'admin';
     const isGuide = registeredResult.user.role === 'guide';
-    const nextRoute = safeRedirect || (isGuide ? '/my-tours' : '/tours');
+    const nextRoute = safeRedirect || (isGuide ? '/my-tours' : isAdmin ? '/' : '/tours');
 
     return (
       <div className="max-w-lg mx-auto mt-16 px-4">
         <div className="p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden space-y-6 text-center">
-          <div className={`absolute top-0 left-0 w-full h-2 ${isGuide ? 'bg-emerald-600' : 'bg-blue-600'}`} />
+          <div className={`absolute top-0 left-0 w-full h-2 ${isAdmin ? 'bg-zinc-900' : isGuide ? 'bg-emerald-600' : 'bg-blue-600'}`} />
           <div className={`w-16 h-16 rounded-2xl mx-auto flex items-center justify-center ${
-            notif?.sent ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-blue-600'
+            isAdmin
+              ? 'bg-zinc-900 text-amber-400'
+              : notif?.sent
+                ? 'bg-emerald-50 text-emerald-600'
+                : 'bg-blue-50 text-blue-600'
           }`}>
-            <Mail className="w-8 h-8" />
+            {isAdmin ? <ShieldCheck className="w-8 h-8" /> : <Mail className="w-8 h-8" />}
           </div>
 
           <div className="space-y-2">
             <h2 className="text-2xl sm:text-3xl font-black text-zinc-900 tracking-tight">
-              Bem-vindo(a), {registeredResult.user.name.split(' ')[0]}!
+              {isAdmin ? 'Administrador cadastrado!' : `Bem-vindo(a), ${registeredResult.user.name.split(' ')[0]}!`}
             </h2>
             <p className="text-sm text-zinc-600">
-              Sua conta de <span className="font-semibold text-zinc-900">{isGuide ? 'Guia' : 'Viajante'}</span> foi criada e salva com sucesso.
+              {isAdmin ? (
+                <>
+                  A conta administrativa de <span className="font-semibold text-zinc-900">{registeredResult.user.email}</span> foi salva com sucesso.
+                </>
+              ) : (
+                <>
+                  Sua conta de <span className="font-semibold text-zinc-900">{isGuide ? 'Guia' : 'Viajante'}</span> foi criada e salva com sucesso.
+                </>
+              )}
             </p>
           </div>
 
-          <div className={`p-4 rounded-2xl border text-left text-sm space-y-1.5 ${
-            notif?.sent
-              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-              : notif?.status === 'failed'
-                ? 'bg-red-50/80 border-red-200 text-red-900'
-                : notif?.status === 'pending_smtp'
-                  ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-800'
-          }`}>
-            <div className="flex items-center gap-2 font-bold">
-              {notif?.sent ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              ) : (
-                <Mail className={`w-4 h-4 shrink-0 ${notif?.status === 'failed' ? 'text-red-600' : 'text-blue-600'}`} />
-              )}
-              <span>
-                {notif?.sent
-                  ? 'E-mail de confirmação enviado!'
-                  : notif?.status === 'failed'
-                    ? 'Falha no envio do e-mail de confirmação'
-                    : 'Registro de boas-vindas gravado'}
-              </span>
+          {!isAdmin && (
+            <div className={`p-4 rounded-2xl border text-left text-sm space-y-1.5 ${
+              notif?.sent
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : notif?.status === 'failed'
+                  ? 'bg-red-50/80 border-red-200 text-red-900'
+                  : notif?.status === 'pending_smtp'
+                    ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                    : 'bg-zinc-50 border-zinc-200 text-zinc-800'
+            }`}>
+              <div className="flex items-center gap-2 font-bold">
+                {notif?.sent ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Mail className={`w-4 h-4 shrink-0 ${notif?.status === 'failed' ? 'text-red-600' : 'text-blue-600'}`} />
+                )}
+                <span>
+                  {notif?.sent
+                    ? 'E-mail de confirmação enviado!'
+                    : notif?.status === 'failed'
+                      ? 'Falha no envio do e-mail de confirmação'
+                      : 'Registro de boas-vindas gravado'}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed opacity-90">
+                {notif?.message || `Preparamos seu e-mail de boas-vindas para ${registeredResult.user.email}.`}
+              </p>
+              <p className="text-xs font-semibold">
+                Destinatário: <span className="underline">{notif?.recipient_email || registeredResult.user.email}</span>
+              </p>
             </div>
-            <p className="text-xs leading-relaxed opacity-90">
-              {notif?.message || `Preparamos seu e-mail de boas-vindas para ${registeredResult.user.email}.`}
-            </p>
-            <p className="text-xs font-semibold">
-              Destinatário: <span className="underline">{notif?.recipient_email || registeredResult.user.email}</span>
-            </p>
-          </div>
+          )}
 
           <div className="flex flex-col gap-3 pt-2">
             {isGuide && !isApprovedGuide(registeredResult.user) && (
@@ -2260,15 +2461,35 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
                 <span>Cadastrar Meu Primeiro Passeio</span>
               </button>
             )}
+            {isAdmin && registeredResult.createdByActiveAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRegisteredResult(null);
+                  setName('');
+                  setEmail('');
+                  setPassword('');
+                  setConfirmPassword('');
+                }}
+                className="w-full py-3.5 px-5 rounded-2xl font-bold text-white bg-zinc-900 hover:bg-zinc-800 transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Cadastrar Outro Administrador</span>
+              </button>
+            )}
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
                 onClick={() => navigate(nextRoute)}
-                className={`flex-1 py-3.5 px-5 rounded-2xl font-bold text-white transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
-                  isGuide ? 'bg-blue-600 hover:bg-blue-700' : 'bg-blue-600 hover:bg-blue-700'
-                }`}
+                className="flex-1 py-3.5 px-5 rounded-2xl font-bold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>{isGuide ? 'Acessar Painel do Guia' : 'Explorar Passeios'}</span>
+                <span>
+                  {isAdmin
+                    ? 'Ir para a Plataforma'
+                    : isGuide
+                      ? 'Acessar Painel do Guia'
+                      : 'Explorar Passeios'}
+                </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
@@ -2290,68 +2511,109 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
   return (
     <div className="max-w-md mx-auto mt-16 px-4">
       <div className="p-8 bg-white rounded-[2.5rem] shadow-2xl border border-zinc-100 relative overflow-hidden">
-        <div className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'}`} />
+        <div
+          className={`absolute top-0 left-0 w-full h-2 transition-all duration-500 ${
+            role === 'admin' ? 'bg-zinc-900' : role === 'traveler' ? 'bg-blue-600' : 'bg-emerald-600'
+          }`}
+        />
 
         <div className="flex p-1 bg-zinc-100 rounded-2xl mb-8">
           <button 
             type="button"
-            onClick={() => setRole('traveler')}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+            onClick={() => {
+              setRole('traveler');
+              setErrorMsg(null);
+            }}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'traveler' ? 'bg-white text-blue-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
           >
             <Users className="w-4 h-4" /> Viajante
           </button>
           <button 
             type="button"
-            onClick={() => setRole('guide')}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+            onClick={() => {
+              setRole('guide');
+              setErrorMsg(null);
+            }}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'guide' ? 'bg-white text-emerald-600 shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
           >
             <Award className="w-4 h-4" /> Guia
+          </button>
+          <button 
+            type="button"
+            onClick={() => {
+              setRole('admin');
+              setErrorMsg(null);
+            }}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${role === 'admin' ? 'bg-zinc-900 text-white shadow-sm' : 'text-zinc-500 hover:text-zinc-700'}`}
+          >
+            <ShieldCheck className="w-4 h-4" /> Admin
           </button>
         </div>
 
         <div className="text-center mb-8">
           <h2 className="text-3xl font-black text-zinc-900 tracking-tight">
-            {role === 'guide' ? 'Crie sua conta de Guia' : 'Crie sua conta'}
+            {role === 'admin'
+              ? 'Cadastrar Administrador'
+              : role === 'guide'
+                ? 'Crie sua conta de Guia'
+                : 'Crie sua conta'}
           </h2>
           <p className="text-zinc-500 text-sm mt-2">
-            {role === 'traveler' ? 'Junte-se a milhares de viajantes.' : 'Comece a oferecer seus passeios hoje.'}
+            {role === 'admin'
+              ? currentUser?.role === 'admin'
+                ? 'Crie uma nova conta administrativa diretamente pela sua sessão ativa.'
+                : 'Crie ou vincule uma conta administrativa protegida pelo código de acesso.'
+              : role === 'traveler'
+                ? 'Junte-se a milhares de viajantes.'
+                : 'Comece a oferecer seus passeios hoje.'}
           </p>
         </div>
 
-        {/* Social Register Buttons */}
-        <div className="space-y-3 mb-6">
-          <button
-            type="button"
-            onClick={() => setSocialModalProvider('google')}
-            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-          >
-            <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
-            <span>Cadastrar com Google</span>
-          </button>
+        {role !== 'admin' && (
+          <>
+            {/* Social Register Buttons */}
+            <div className="space-y-3 mb-6">
+              <button
+                type="button"
+                onClick={() => setSocialModalProvider('google')}
+                className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-white border-2 border-zinc-200 hover:border-blue-500 hover:bg-blue-50/20 text-zinc-800 font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+              >
+                <GoogleIcon className="w-5 h-5 group-hover:scale-110 transition-transform" />
+                <span>Cadastrar com Google</span>
+              </button>
 
-          <FacebookAuthButton
-            role={role}
-            label="Cadastrar com Facebook"
-            onOAuthSuccess={(u, emailNotif, tok) => handleSocialSuccess(u, emailNotif, tok)}
-            onFallbackModal={() => setSocialModalProvider('facebook')}
-            onError={(msg) => setErrorMsg(msg)}
-          />
+              <FacebookAuthButton
+                role={role === 'guide' ? 'guide' : 'traveler'}
+                label="Cadastrar com Facebook"
+                onOAuthSuccess={(u, emailNotif, tok) => handleSocialSuccess(u, emailNotif, tok)}
+                onFallbackModal={() => setSocialModalProvider('facebook')}
+                onError={(msg) => setErrorMsg(msg)}
+              />
 
-          <button
-            type="button"
-            onClick={() => setSocialModalProvider('apple')}
-            className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
-          >
-            <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
-            <span>Cadastrar com Apple</span>
-          </button>
-        </div>
+              <button
+                type="button"
+                onClick={() => setSocialModalProvider('apple')}
+                className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-sm transition-all shadow-sm active:scale-[0.99] group cursor-pointer"
+              >
+                <AppleIcon className="w-5 h-5 text-white group-hover:scale-110 transition-transform" />
+                <span>Cadastrar com Apple</span>
+              </button>
+            </div>
 
-        <div className="relative flex py-2 items-center mb-6">
-          <div className="flex-grow border-t border-zinc-200"></div>
-          <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou cadastre-se com e-mail</span>
-          <div className="flex-grow border-t border-zinc-200"></div>
-        </div>
+            <div className="relative flex py-2 items-center mb-6">
+              <div className="flex-grow border-t border-zinc-200"></div>
+              <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-zinc-400 font-bold">ou cadastre-se com e-mail</span>
+              <div className="flex-grow border-t border-zinc-200"></div>
+            </div>
+          </>
+        )}
+
+        {role === 'admin' && currentUser?.role === 'admin' && (
+          <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Logado como administrador ({currentUser.email}). O cadastro será liberado imediatamente.</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="mb-5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-medium flex items-center gap-2">
@@ -2360,24 +2622,65 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {role === 'admin' && currentUser?.role !== 'admin' && (
+            <>
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">
+                  {gateStatus.has_passcode
+                    ? 'Código de Acesso Administrativo'
+                    : 'Defina o Código de Acesso Administrativo'}
+                </label>
+                <input
+                  type="password"
+                  className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-zinc-500/10 focus:border-zinc-900 outline-none transition-all bg-zinc-50/50"
+                  placeholder="••••••••"
+                  value={accessPasscode}
+                  onChange={(e) => setAccessPasscode(e.target.value)}
+                  required
+                />
+                {!gateStatus.has_passcode && (
+                  <p className="text-[11px] text-zinc-500 mt-1.5 ml-1">
+                    Primeiro acesso: defina uma senha mestre para proteger futuros cadastros de admin.
+                  </p>
+                )}
+              </div>
+              {!gateStatus.has_passcode && (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">
+                    Confirmar Código de Acesso
+                  </label>
+                  <input
+                    type="password"
+                    className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-zinc-500/10 focus:border-zinc-900 outline-none transition-all bg-zinc-50/50"
+                    placeholder="••••••••"
+                    value={confirmAccessPasscode}
+                    onChange={(e) => setConfirmAccessPasscode(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+            </>
+          )}
           <div>
             <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Nome Completo</label>
             <input 
               type="text" 
               className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-              placeholder="Seu nome"
+              placeholder={role === 'admin' ? 'Nome do administrador' : 'Seu nome'}
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
             />
           </div>
           <div>
-            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">E-mail</label>
+            <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">
+              {role === 'admin' ? 'E-mail do Administrador' : 'E-mail'}
+            </label>
             <input 
               type="email" 
               className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-blue-500/10 focus:border-blue-600 outline-none transition-all bg-zinc-50/50"
-              placeholder="seu@email.com"
+              placeholder={role === 'admin' ? 'admin@travelsguide.com.br' : 'seu@email.com'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -2395,28 +2698,54 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
               required
             />
           </div>
+          {role === 'admin' && (
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-widest text-zinc-400 mb-2 ml-1">Confirmar Senha</label>
+              <input
+                type="password"
+                minLength={6}
+                className="w-full px-5 py-4 rounded-2xl border-2 border-zinc-100 focus:ring-4 focus:ring-zinc-500/10 focus:border-zinc-900 outline-none transition-all bg-zinc-50/50"
+                placeholder="••••••••"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                required
+              />
+            </div>
+          )}
           <button 
             type="submit" 
-            disabled={loading}
+            disabled={loading || (role === 'admin' && gateStatus.loading)}
             className={`w-full py-5 rounded-2xl font-black text-lg text-white transition-all shadow-xl flex items-center justify-center gap-3 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
-              role === 'traveler' 
-                ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
-                : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+              role === 'admin'
+                ? 'bg-zinc-900 hover:bg-zinc-800 shadow-zinc-900/20'
+                : role === 'traveler' 
+                  ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20' 
+                  : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
             }`}
           >
             {loading ? (
               <>
                 <Loader2 className="w-5 h-5 animate-spin" />
-                <span>Cadastrando e enviando e-mail...</span>
+                <span>{role === 'admin' ? 'Cadastrando Administrador...' : 'Cadastrando e enviando e-mail...'}</span>
               </>
             ) : (
-              <span>Cadastrar como {role === 'traveler' ? 'Viajante' : 'Guia'}</span>
+              <>
+                {role === 'admin' && <ShieldCheck className="w-5 h-5 text-amber-400" />}
+                <span>
+                  {role === 'admin'
+                    ? 'Cadastrar Administrador'
+                    : `Cadastrar como ${role === 'traveler' ? 'Viajante' : 'Guia'}`}
+                </span>
+              </>
             )}
           </button>
         </form>
         <div className="mt-8 text-center space-y-3">
           <p className="text-zinc-500 text-sm">
-            Já tem uma conta? <Link to={loginHref} className="text-blue-600 font-bold hover:underline">Entrar</Link>
+            Já tem uma conta?{' '}
+            <Link to={loginHref} className="text-blue-600 font-bold hover:underline">
+              {role === 'admin' ? 'Entrar como Administrador' : 'Entrar'}
+            </Link>
           </p>
           {role === 'guide' && (
             <p className="text-xs text-zinc-500">
@@ -2428,10 +2757,10 @@ const Register = ({ onLogin }: { onLogin: (user: User, token?: string) => void }
           )}
         </div>
 
-        {socialModalProvider && (
+        {socialModalProvider && role !== 'admin' && (
           <SocialAuthModal
             provider={socialModalProvider}
-            role={role}
+            role={role === 'guide' ? 'guide' : 'traveler'}
             mode="register"
             onClose={() => setSocialModalProvider(null)}
             onSuccess={handleSocialSuccess}
@@ -7397,7 +7726,7 @@ function MainApp() {
             } 
           />
           <Route path="/login" element={<Login onLogin={handleLogin} />} />
-          <Route path="/register" element={<Register onLogin={handleLogin} />} />
+          <Route path="/register" element={<Register onLogin={handleLogin} currentUser={user} authToken={userAuthToken} />} />
           <Route path="/register-guide" element={<RegisterGuide onLogin={handleLogin} />} />
           <Route path="/aprovar-guia" element={<GuideApprovalPage currentUser={user} onUserApproved={(u) => handleLogin(u)} />} />
           <Route path="/cadastrar-passeio" element={<TourRegisterPage user={user} authToken={userAuthToken} onUserUpdated={handleLogin} mode="create" />} />
@@ -7452,6 +7781,8 @@ function MainApp() {
           <Route path="/admin/*" element={<Navigate to="/" replace />} />
           <Route path="/admin-login" element={<Navigate to="/login?role=admin" replace />} />
           <Route path="/login-admin" element={<Navigate to="/login?role=admin" replace />} />
+          <Route path="/admin-register" element={<Navigate to="/register?role=admin" replace />} />
+          <Route path="/register-admin" element={<Navigate to="/register?role=admin" replace />} />
         </Routes>
 
         <AnimatePresence>
@@ -7566,6 +7897,7 @@ function MainApp() {
                 <li><Link to="/terms" className="hover:text-blue-500 transition-colors">Termos de Uso</Link></li>
                 <li><Link to="/privacy" className="hover:text-blue-500 transition-colors">Privacidade</Link></li>
                 <li><Link to="/login?role=admin" className="hover:text-blue-500 transition-colors">Entrar como Administrador</Link></li>
+                <li><Link to="/register?role=admin" className="hover:text-blue-500 transition-colors">Cadastrar Administrador</Link></li>
               </ul>
             </div>
           </div>

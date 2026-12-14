@@ -4988,7 +4988,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         if (existingAdmin.rows.length > 0) {
           const updated = await pool.query(
             `UPDATE users
-             SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+             SET name = $1, password = $2, role = 'admin', is_verified = 1, verification_status = 'verified'
              WHERE id = $3
              RETURNING ${SAFE_USER_RETURNING}`,
             [cleanAdminName, adminPassHash, existingAdmin.rows[0].id]
@@ -4996,8 +4996,8 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
           admin_user = updated.rows[0];
         } else {
           const created = await pool.query(
-            `INSERT INTO users (name, email, password, role, verification_status)
-             VALUES ($1, $2, $3, 'admin', 'verified')
+            `INSERT INTO users (name, email, password, role, is_verified, verification_status)
+             VALUES ($1, $2, $3, 'admin', 1, 'verified')
              RETURNING ${SAFE_USER_RETURNING}`,
             [cleanAdminName, cleanAdminEmail, adminPassHash]
           );
@@ -5005,6 +5005,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         }
         if (admin_user) {
           auth_token = signAuthToken(admin_user as { id: number; email: string; role: string });
+          setSessionCookie(req, res, auth_token);
         }
       }
 
@@ -5046,7 +5047,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       if (existing.rows.length > 0) {
         const updated = await pool.query(
           `UPDATE users
-           SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+           SET name = $1, password = $2, role = 'admin', is_verified = 1, verification_status = 'verified'
            WHERE id = $3
            RETURNING ${SAFE_USER_RETURNING}`,
           [cleanName, passHash, existing.rows[0].id]
@@ -5054,8 +5055,8 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
         adminUser = updated.rows[0];
       } else {
         const inserted = await pool.query(
-          `INSERT INTO users (name, email, password, role, verification_status)
-           VALUES ($1, $2, $3, 'admin', 'verified')
+          `INSERT INTO users (name, email, password, role, is_verified, verification_status)
+           VALUES ($1, $2, $3, 'admin', 1, 'verified')
            RETURNING ${SAFE_USER_RETURNING}`,
           [cleanName, cleanEmail, passHash]
         );
@@ -5063,6 +5064,7 @@ async function createApp(options?: { deferDbWarmup?: boolean }) {
       }
 
       const auth_token = signAuthToken(adminUser as { id: number; email: string; role: string });
+      setSessionCookie(req, res, auth_token);
       res.json({
         success: true,
         message: "Credenciais de administrador configuradas com sucesso.",

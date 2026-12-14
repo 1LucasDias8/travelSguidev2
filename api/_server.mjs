@@ -4453,7 +4453,7 @@ async function createApp(options) {
         if (existingAdmin.rows.length > 0) {
           const updated = await pool.query(
             `UPDATE users
-             SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+             SET name = $1, password = $2, role = 'admin', is_verified = 1, verification_status = 'verified'
              WHERE id = $3
              RETURNING ${SAFE_USER_RETURNING}`,
             [cleanAdminName, adminPassHash, existingAdmin.rows[0].id]
@@ -4461,8 +4461,8 @@ async function createApp(options) {
           admin_user = updated.rows[0];
         } else {
           const created = await pool.query(
-            `INSERT INTO users (name, email, password, role, verification_status)
-             VALUES ($1, $2, $3, 'admin', 'verified')
+            `INSERT INTO users (name, email, password, role, is_verified, verification_status)
+             VALUES ($1, $2, $3, 'admin', 1, 'verified')
              RETURNING ${SAFE_USER_RETURNING}`,
             [cleanAdminName, cleanAdminEmail, adminPassHash]
           );
@@ -4470,6 +4470,7 @@ async function createApp(options) {
         }
         if (admin_user) {
           auth_token = signAuthToken(admin_user);
+          setSessionCookie(req, res, auth_token);
         }
       }
       const gate_token = signGateToken();
@@ -4506,7 +4507,7 @@ async function createApp(options) {
       if (existing.rows.length > 0) {
         const updated = await pool.query(
           `UPDATE users
-           SET name = $1, password = $2, role = 'admin', verification_status = 'verified'
+           SET name = $1, password = $2, role = 'admin', is_verified = 1, verification_status = 'verified'
            WHERE id = $3
            RETURNING ${SAFE_USER_RETURNING}`,
           [cleanName, passHash, existing.rows[0].id]
@@ -4514,14 +4515,15 @@ async function createApp(options) {
         adminUser = updated.rows[0];
       } else {
         const inserted = await pool.query(
-          `INSERT INTO users (name, email, password, role, verification_status)
-           VALUES ($1, $2, $3, 'admin', 'verified')
+          `INSERT INTO users (name, email, password, role, is_verified, verification_status)
+           VALUES ($1, $2, $3, 'admin', 1, 'verified')
            RETURNING ${SAFE_USER_RETURNING}`,
           [cleanName, cleanEmail, passHash]
         );
         adminUser = inserted.rows[0];
       }
       const auth_token = signAuthToken(adminUser);
+      setSessionCookie(req, res, auth_token);
       res.json({
         success: true,
         message: "Credenciais de administrador configuradas com sucesso.",
